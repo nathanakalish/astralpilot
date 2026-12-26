@@ -1,0 +1,47 @@
+name: astralpilot
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: astralpilot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 1
+  PYTHONPATH: ${{ github.workspace }}
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: lfs.fetchexclude
+  GIT_CONFIG_VALUE_0: openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl
+
+jobs:
+  name:
+    name: name
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - run: python3 scripts/rebrand.py --check
+
+  test:
+    name: lint and tests
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+    - run: ./tools/op.sh setup
+    - name: Lint
+      run: source .venv/bin/activate && scripts/lint/lint.sh
+    - name: Build
+      timeout-minutes: 60
+      run: tools/op.sh build
+    - name: Tests
+      timeout-minutes: 30
+      env:
+        RAYLIB_BACKEND: headless
+      run: tools/op.sh test
