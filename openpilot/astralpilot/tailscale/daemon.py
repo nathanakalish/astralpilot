@@ -65,8 +65,12 @@ class Daemon:
     # without internet a sign-out would fail and leave the device on the tailnet: it waits
     if self.params.get_bool("TailscaleSignOut") and (backend != "Running" or online):
       self.params.remove("TailscaleSignOut")
-      cloudlog.event("tailscale signed out", ok=self.tailscale.sign_out())
       self.asked = None
+      if not self.tailscale.sign_out():  # the connection was just lost: it is still on the tailnet, but only comes back after a restart
+        cloudlog.error("tailscale: sign out failed")
+        self.tailscale.connect()
+        self.tailscale.stop()
+        self.last_seen = None
       return
 
     if backend == "Running":

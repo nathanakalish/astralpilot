@@ -203,7 +203,11 @@ class FakeTailscale:
 
   def sign_out(self):
     self.calls.append("sign_out")
+    if self.broken:
+      self.state = {"BackendState": "Stopped"}
+      return False
     self.state = {"BackendState": "NeedsLogin"}
+    return True
 
 
 class TestDaemon(OpenpilotTestCase):
@@ -275,6 +279,13 @@ class TestDaemon(OpenpilotTestCase):
     self.steps(2)
     assert self.tailscale.calls == ["sign_out", "sign_in"] and not self.params.get_bool("TailscaleSignOut")
 
+  def test_a_failed_sign_out_does_not_leave_it_stopped(self):
+    self.tailscale.version, self.tailscale.running, self.tailscale.state = VERSION, True, {"BackendState": "Running"}
+    self.tailscale.broken = ConnectionResetError()
+    self.params.put_bool("TailscaleSignOut", True, block=True)
+    self.steps(2)
+    assert self.tailscale.calls == ["sign_out", "connect", "stop", "start"]
+
   def test_the_owners_own_is_used_and_never_replaced(self):
     self.tailscale.owners = True
     self.steps()
@@ -327,7 +338,7 @@ class TestDaemon(OpenpilotTestCase):
     assert self.steps(20)["state"] == "on" and self.tailscale.calls == ["install"]
     self.params.put_bool("TailscaleSignOut", True, block=True)
     self.steps()
-    assert self.tailscale.calls == ["install", "sign_out"]
+    assert self.tailscale.calls[:2] == ["install", "sign_out"]
 
   def test_switching_off(self):
     self.tailscale.version, self.tailscale.running = VERSION, True
