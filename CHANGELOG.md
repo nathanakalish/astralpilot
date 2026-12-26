@@ -4,5 +4,6 @@ Astralpilot 0.1 (2026-12-26)
 * A name, a star and a version of its own
 * Pleiades, a theme for the comma four: a star cluster behind the home screen, and blue in place of green while driving
 * The road stays in color while Astralpilot drives
+* Tailscale in the network settings: a private network for your own devices, to reach the comma over SSH from anywhere. Off until you switch it on
 * An About page at the end of the settings
 

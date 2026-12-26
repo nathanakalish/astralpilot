@@ -3,6 +3,7 @@ import operator
 import platform
 
 from opendbc.car.structs import car
+from openpilot.astralpilot.processes import procs as own_procs
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC, COMMA_HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
@@ -122,5 +123,6 @@ procs = [
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),
 ]
+procs += own_procs
 
 managed_processes = {p.name: p for p in procs}

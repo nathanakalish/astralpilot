@@ -17,10 +17,11 @@ from openpilot.astralpilot.ui.home import HomeLayout
 from openpilot.astralpilot.ui.onroad import ModelRenderer
 from openpilot.astralpilot.ui.settings import AstralpilotLayout, SettingsLayout
 from openpilot.astralpilot.ui.state import State, state
+from openpilot.astralpilot.ui.tailscale import NetworkLayout, get_state, summary
 from openpilot.astralpilot.ui.title import Title
 from openpilot.astralpilot.version import VERSION
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
-from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
+from openpilot.selfdrive.ui.ui_state import UIStatus, device, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.spinner import Spinner
 
@@ -51,7 +52,9 @@ class TestState(OpenpilotTestCase):
                        (onroad + "torque_bar.py", "torque_bar_colors("), (onroad + "confidence_ball.py", "ball_colors("),
                        (onroad + "cameraview.py", "state.road_view_color"), ("openpilot/selfdrive/ui/ui_state.py", "own_state.update("),
                        ("openpilot/system/ui/spinner.py", "star_texture("), ("openpilot/system/updated/updated.py", "read_version("),
-                       ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc")):
+                       ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc"),
+                       ("openpilot/selfdrive/ui/mici/layouts/settings/settings.py", "astralpilot.ui.tailscale import NetworkLayout"),
+                       ("openpilot/system/manager/process_config.py", "procs += own_procs")):
       with open(os.path.join(BASEDIR, path)) as f:
         assert line in f.read(), f"{path} lost {line}"
 
@@ -93,6 +96,8 @@ class TestColors(OpenpilotTestCase):
 
 class TestScreens(OpenpilotTestCase):
   def setup_method(self):
+    self.addCleanup(setattr, ui_state, "params", ui_state.params)
+    ui_state.params = Params()  # this test's own, not the ones from when ui_state was made
     self.addCleanup(setattr, state, "screen_theme", state.screen_theme)
     for s in (signal.SIGINT, signal.SIGTERM):  # init_window takes them, and a later test's processes would no longer end when told to
       self.addCleanup(signal.signal, s, signal.getsignal(s))
@@ -131,6 +136,32 @@ class TestScreens(OpenpilotTestCase):
     settings = SettingsLayout()
     settings.show_event()
     self.draw(settings)
+
+  def test_tailscale_page(self):
+    network = NetworkLayout()
+    page = network._tailscale_layout
+    page.show_event()
+    self.draw(page)
+    assert summary(get_state()) == "off" and network._scroller.items[2] is network._tailscale_button
+    ui_state.params.put_bool("TailscaleEnabled", True, block=True)
+    assert summary(get_state()) == "starting"  # nothing written yet
+    self.addCleanup(device.set_override_interactive_timeout, None)
+    connected = {"state": "on", "name": "comma.example.ts.net", "ip": "100.64.0.1", "expires": "2027-06-24"}
+    for shown in ({"state": "downloading", "progress": 12}, {"state": "waiting"}, {"state": "sign_in", "url": ""}, {"state": "approval"},
+                  {"state": "sign_in", "url": "https://example.com/a"}, connected, {"state": "on", "name": "", "ip": "", "expires": ""}, {"state": "stopped"},
+                  {"state": "error", "error": "download failed"}, {"state": "new to us"}):
+      ui_state.params.put("TailscaleState", shown, block=True)
+      page._refresh()
+      self.draw(page)
+      assert summary(shown) and page._info.value
+      assert page._code.is_visible == bool(shown.get("url")) and page._sign_out.is_visible == (shown["state"] in ("on", "approval", "stopped"))
+      assert page._keep_awake == (shown["state"] not in ("on", "error"))
+    ui_state.params.put("TailscaleState", {**connected, "online": False}, block=True)
+    page._refresh()
+    assert summary(get_state()) == "no internet" and "No internet" in page._info.value
+    page.hide_event()
+    assert not page._keep_awake
+    self.draw(network)
 
   def test_our_settings_page_follows_changes_from_outside(self):
     page = AstralpilotLayout()

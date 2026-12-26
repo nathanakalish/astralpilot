@@ -82,6 +82,8 @@ function launch {
     agnos_init
   fi
 
+  "$DIR/openpilot/astralpilot/tailscale/start.sh" &
+
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log
 
