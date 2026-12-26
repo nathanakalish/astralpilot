@@ -6,6 +6,7 @@ from collections import OrderedDict
 import numpy as np
 import raylib_nb as rl
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
+from openpilot.astralpilot.ui.theme import get_theme, torque_bar_colors
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH, blend_colors
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -239,6 +240,8 @@ class TorqueBar(Widget):
 
     dimmed = rl.Color(255, 255, 255, int(255 * 0.35 * line_alpha))
     start_color, end_color = blend_colors(dimmed, start_color, engaged), blend_colors(dimmed, end_color, engaged)
+    if theme := get_theme():
+      start_color, end_color = torque_bar_colors(theme, self._torque_filter.x, engaged, line_alpha)
 
     gradient = Gradient(
       start=(start_grad_pt, 0),

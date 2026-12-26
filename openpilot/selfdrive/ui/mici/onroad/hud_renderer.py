@@ -2,6 +2,7 @@ import math
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass
+from openpilot.astralpilot.ui.theme import draw_wheel_glow, engaged_color
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
@@ -216,7 +217,7 @@ class HudRenderer(Widget):
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     engaged = self._status.weight(UIStatus.ENGAGED)
     critical = self._wheel_critical_filter.update(self._show_wheel_critical) * engaged
-    status_color = self._status.color({UIStatus.ENGAGED: WHEEL_GREEN, UIStatus.OVERRIDE: WHEEL_WHITE, UIStatus.DISENGAGED: WHEEL_WHITE})
+    status_color = self._status.color({UIStatus.ENGAGED: engaged_color(WHEEL_GREEN), UIStatus.OVERRIDE: WHEEL_WHITE, UIStatus.DISENGAGED: WHEEL_WHITE})
     wheel_color = lerp_color(status_color, WHEEL_ORANGE, critical)
     wheel_txt = self._txt_wheel
 
@@ -226,6 +227,7 @@ class HudRenderer(Widget):
     # ease between the live angle and rest on ignition changes; carState keeps its last angle once stopped
     rotation = -ui_state.sm['carState'].steeringAngleDeg * self._wheel_angle_filter.update(ui_state.started and ui_state.received_since_started('carState'))
 
+    draw_wheel_glow(pos_x, pos_y, wheel_color, engaged * (1 - critical))
     alpha = 255 * (1 - (1 - DIMMED_ICON_ALPHA) * self._status.weight(UIStatus.DISENGAGED))
     rl.draw_texture_pro(wheel_txt, rl.Rectangle(0, 0, wheel_txt.width, wheel_txt.height),
                         rl.Rectangle(pos_x, pos_y, wheel_txt.width, wheel_txt.height),

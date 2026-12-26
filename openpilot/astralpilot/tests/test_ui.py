@@ -1,0 +1,165 @@
+import os
+import signal
+from importlib import import_module
+
+import numpy as np
+import raylib_nb as rl
+
+from openpilot.common.basedir import BASEDIR
+from openpilot.common.params import Params
+from openpilot.common.test import OpenpilotTestCase
+
+os.environ.setdefault("RAYLIB_BACKEND", "headless")
+
+from openpilot.astralpilot.ui import theme
+from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
+from openpilot.astralpilot.ui.home import HomeLayout
+from openpilot.astralpilot.ui.onroad import ModelRenderer
+from openpilot.astralpilot.ui.settings import AstralpilotLayout, SettingsLayout
+from openpilot.astralpilot.ui.state import State, state
+from openpilot.astralpilot.ui.title import Title
+from openpilot.astralpilot.version import VERSION
+from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
+from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.spinner import Spinner
+
+GREEN_FREE = 40  # how much more green than blue a theme's color may have
+
+
+def rgba(c: rl.Color) -> tuple[int, int, int, int]:
+  return c.r, c.g, c.b, c.a
+
+
+class TestState(OpenpilotTestCase):
+  def test_defaults_and_changes(self):
+    s, params = State(), Params()
+    s.update(params)
+    assert (s.screen_theme, s.road_view_color) == (theme.PLEIADES, True)
+    params.put("ScreenTheme", theme.STANDARD, block=True)
+    params.put_bool("RoadViewColor", False, block=True)
+    s.update(params)
+    assert (s.screen_theme, s.road_view_color) == (theme.STANDARD, False)
+
+  def test_our_classes_are_in_use(self):
+    # an update from comma could take a hook out without an error
+    main = import_module("openpilot.selfdrive.ui.mici.layouts.main")
+    road = import_module("openpilot.selfdrive.ui.mici.onroad.augmented_road_view")
+    assert main.MiciHomeLayout is HomeLayout and main.SettingsLayout is SettingsLayout and road.ModelRenderer is ModelRenderer
+    onroad = "openpilot/selfdrive/ui/mici/onroad/"
+    for path, line in ((onroad + "hud_renderer.py", "draw_wheel_glow("), (onroad + "hud_renderer.py", "engaged_color(WHEEL_GREEN)"),
+                       (onroad + "torque_bar.py", "torque_bar_colors("), (onroad + "confidence_ball.py", "ball_colors("),
+                       (onroad + "cameraview.py", "state.road_view_color"), ("openpilot/selfdrive/ui/ui_state.py", "own_state.update("),
+                       ("openpilot/system/ui/spinner.py", "star_texture("), ("openpilot/system/updated/updated.py", "read_version("),
+                       ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc")):
+      with open(os.path.join(BASEDIR, path)) as f:
+        assert line in f.read(), f"{path} lost {line}"
+
+
+class TestColors(OpenpilotTestCase):
+  def setup_method(self):
+    self.addCleanup(setattr, state, "screen_theme", state.screen_theme)
+
+  def test_standard_changes_nothing(self):
+    for number in (theme.STANDARD, -1, 99):
+      state.screen_theme = number
+      assert theme.get_theme() is None
+      green = rl.Color(0, 255, 0, 255)
+      assert theme.engaged_color(green) is green and theme.ball_colors((green, green)) == (green, green)
+
+  def test_warnings_stay_orange_and_never_pass_green(self):
+    state.screen_theme = theme.PLEIADES
+    t = theme.get_theme()
+    assert t is not None
+    for f in np.linspace(0, 1, 101):
+      c = theme.to_warning(t.lane, rl.Color(*theme.ORANGE, 255), float(f))
+      assert not (c.g > c.r + 5 and c.g > c.b + GREEN_FREE), (f, rgba(c))
+    assert rgba(theme.to_warning(t.lane, rl.Color(*theme.ORANGE, 255), 1.0)) == (*theme.ORANGE, 255)
+    assert rgba(theme.to_warning(t.lane, rl.Color(*theme.ORANGE, 255), 0.0)) == rgba(t.lane)
+
+  def test_torque_bar(self):
+    t = theme.THEMES[theme.PLEIADES]
+    for torque in (-1.0, 1.0, 3.0):
+      start, end = theme.torque_bar_colors(t, torque, 1.0, 1.0)
+      assert rgba(start) == (*theme.ORANGE, 255) and rgba(end) == (*theme.YELLOW, 255)
+    start, end = theme.torque_bar_colors(t, 0.2, 1.0, 1.0)
+    assert rgba(start)[:3] == rgba(end)[:3] == rgba(t.lane)[:3]
+    assert rgba(theme.torque_bar_colors(t, 0.2, 0.0, 1.0)[0])[:3] == (255, 255, 255)  # not engaged
+
+  def test_path_is_blue(self):
+    for c in theme.path_gradient(theme.THEMES[theme.PLEIADES]).colors:
+      assert c.b > c.g > c.r
+
+
+class TestScreens(OpenpilotTestCase):
+  def setup_method(self):
+    self.addCleanup(setattr, state, "screen_theme", state.screen_theme)
+    for s in (signal.SIGINT, signal.SIGTERM):  # init_window takes them, and a later test's processes would no longer end when told to
+      self.addCleanup(signal.signal, s, signal.getsignal(s))
+    rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
+    gui_app.init_window("test", fps=60)
+    self.addCleanup(gui_app.close)
+    self.rect = rl.Rectangle(0, 0, gui_app.width, gui_app.height)
+
+  def draw(self, widget, frames: int = 3):
+    for _ in range(frames):
+      rl.begin_drawing()
+      rl.clear_background(rl.BLACK)
+      widget.render(self.rect)
+      rl.end_drawing()
+
+  def test_home_in_every_theme(self):
+    ui_state.params.put("GitBranch", "a-very-long-branch-name-" * 4, block=True)
+    home = HomeLayout()
+    home.set_rect(self.rect)
+    for number in (theme.PLEIADES, theme.STANDARD, theme.PLEIADES, 7):
+      state.screen_theme = number
+      self.draw(home)
+      assert (home._sky is not None) == (number == theme.PLEIADES)
+    assert isinstance(home._openpilot_label, Title)
+
+  def test_boot_about_and_settings(self):
+    self.draw(Spinner())
+    ui_state.params.put("GitBranch", "dev", block=True)
+    ui_state.params.put("GitCommit", "5df3948e31e94c423a7402d06a19d7c3cf64383d", block=True)
+    about = AboutLayout()
+    about.show_event()
+    self.draw(about)
+    assert about._version_card.value == f"version {VERSION}  5df3948\ndev"
+    self.draw(LicensePage())
+    assert "Copyright (c) 2018, Comma.ai, Inc." in license_text() and "THE SOFTWARE IS PROVIDED" in license_text()
+    settings = SettingsLayout()
+    settings.show_event()
+    self.draw(settings)
+
+  def test_our_settings_page_follows_changes_from_outside(self):
+    page = AstralpilotLayout()
+    for number, name in ((theme.STANDARD, "standard"), (theme.PLEIADES, "pleiades"), (42, "pleiades")):
+      ui_state.params.put("ScreenTheme", number, block=True)
+      ui_state.params.put_bool("RoadViewColor", number == theme.STANDARD, block=True)
+      page.show_event()
+      assert page._theme.value == name and page._color_road._checked == (number == theme.STANDARD)
+    page._set_theme("standard")
+    assert state.screen_theme == theme.STANDARD
+
+  def test_lane_colors(self):
+    model = ModelRenderer()
+    model._visible = 1.0
+    state.screen_theme = theme.PLEIADES
+    assert rgba(model._get_ll_color(float("nan"), True, True))[3] == 0
+    edge = theme.THEMES[theme.PLEIADES].edge
+    assert rgba(model._get_ll_color(1.0, False, True))[:3] == rgba(edge)[:3]
+    for torque in (0.0, 1.0):
+      model._torque_filter.x = torque
+      for prob in (0.0, 0.4, 1.0):
+        assert 0 <= model._get_ll_color(prob, True, True).a <= 255
+    self.draw(model)
+
+  def test_road_in_color(self):
+    self.addCleanup(setattr, state, "road_view_color", state.road_view_color)
+    self.addCleanup(setattr, ui_state, "status", ui_state.status)
+    view = CameraView.__new__(CameraView)
+    ui_state.status = UIStatus.ENGAGED
+    for color, cabin, saturation in ((True, False, 1.0), (False, False, 0.2), (True, True, 0.2)):
+      state.road_view_color, view._enhance_driver = color, cabin
+      assert view._frame_color()[1] == saturation

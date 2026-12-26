@@ -4,6 +4,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from collections.abc import Callable
 
+from openpilot.astralpilot.version import VERSION
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
@@ -45,7 +46,7 @@ class SoftwareInfoLayoutMici(InfoLayoutMici):
       self.subtext1.set_text(f"{version} ({date})")
       self.subtext2.set_text(f"{branch} ({commit})")
     else:
-      self.subtext1.set_text(ui_state.params.get("Version") or "N/A")
+      self.subtext1.set_text(VERSION)
       self.subtext2.set_text(ui_state.params.get("GitBranch") or "N/A")
 
 

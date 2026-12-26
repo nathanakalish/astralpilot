@@ -1,0 +1,3 @@
+# ours are plain files, not in the LFS store
+* -filter -diff -merge
+*.ttf binary

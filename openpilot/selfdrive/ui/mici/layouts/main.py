@@ -1,8 +1,8 @@
 import time
 import raylib_nb as rl
 import openpilot.cereal.messaging as messaging
-from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
-from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
+from openpilot.astralpilot.ui.home import HomeLayout as MiciHomeLayout
+from openpilot.astralpilot.ui.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ui_state import device, ui_state

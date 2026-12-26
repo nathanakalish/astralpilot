@@ -1,6 +1,7 @@
 from functools import cache
 import numpy as np
 
+from openpilot.astralpilot.ui.state import state
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView as BaseCameraView, color_curve
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -27,4 +28,5 @@ class CameraView(BaseCameraView):
     self._enhance_driver = stream_type == VisionStreamType.VISION_STREAM_CABIN
 
   def _frame_color(self) -> tuple[np.ndarray, float]:
-    return frame_color(ui_state.status != UIStatus.DISENGAGED, self._enhance_driver)
+    muted = self._enhance_driver or not state.road_view_color
+    return frame_color(ui_state.status != UIStatus.DISENGAGED and muted, self._enhance_driver)

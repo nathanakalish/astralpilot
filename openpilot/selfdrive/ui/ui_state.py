@@ -3,6 +3,7 @@ import time
 import threading
 from collections.abc import Callable
 from enum import Enum
+from openpilot.astralpilot.ui.state import state as own_state
 from openpilot.cereal import messaging, log
 from opendbc.car.structs import car
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -50,6 +51,7 @@ class UIState:
 
   def _initialize(self):
     self.params = Params()
+    own_state.update(self.params)
     self.sm = messaging.SubMaster(
       [
         "modelV2",
@@ -258,6 +260,7 @@ class UIState:
       else:
         self.has_longitudinal_control = self.CP.openpilotLongitudinalControl
 
+    own_state.update(self.params)
     self.recording_audio = self.params.get_bool("RecordAudio") and self.started
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)

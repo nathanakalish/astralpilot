@@ -1,5 +1,6 @@
 import numpy as np
 import raylib_nb as rl
+from openpilot.astralpilot.ui.theme import ball_colors
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.system.ui.widgets import Widget
@@ -59,7 +60,7 @@ class ConfidenceBall(Widget):
 
     # confidence zones while engaged, top and bottom gradient colors
     if self._confidence_filter.x > 0.5:
-      engaged = (rl.Color(0, 255, 204, 255), rl.Color(0, 255, 38, 255))
+      engaged = ball_colors((rl.Color(0, 255, 204, 255), rl.Color(0, 255, 38, 255)))
     elif self._confidence_filter.x > 0.2:
       engaged = (rl.Color(255, 200, 0, 255), rl.Color(255, 115, 0, 255))
     else:
