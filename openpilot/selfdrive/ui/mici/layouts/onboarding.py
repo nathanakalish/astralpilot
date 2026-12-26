@@ -60,7 +60,7 @@ class TrainingGuidePreDMTutorial(NavScroller):
       GreyBigButton("driver monitoring\ncheck", "scroll to continue",
                     gui_app.texture("icons_mici/setup/green_dm.png", 64, 64)),
       GreyBigButton("", "Next, we'll confirm comma four can see you."),
-      GreyBigButton("", "openpilot uses the cabin camera to monitor driver attentiveness."),
+      GreyBigButton("", "Astralpilot uses the cabin camera to monitor driver attentiveness."),
       GreyBigButton("", "If it does not have a clear view of the driver, unplug and remount."),
       continue_button,
     ])
@@ -246,12 +246,12 @@ class TrainingGuideAttentionNotice(Scroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton("welcome to openpilot", "scroll to continue",
+      GreyBigButton("welcome to astralpilot", "scroll to continue",
                     gui_app.texture("icons_mici/setup/green_info.png", 64, 64)),
-      GreyBigButton("", "openpilot is a driver assistance system."),
+      GreyBigButton("", "Astralpilot is a driver assistance system."),
       GreyBigButton("", "It can assist with steering, accelerating, and braking."),
       GreyBigButton("", "It works with an attentive driver, not without one. You must be ready to take over at all times."),
-      GreyBigButton("", "openpilot is not a self-driving car. You are fully responsible for driving the car.",
+      GreyBigButton("", "Astralpilot is not a self-driving car. You are fully responsible for driving the car.",
                     underline="not a self-driving car"),
       continue_button,
     ])
@@ -265,9 +265,9 @@ class TrainingGuideEngage(NavScroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton("engaging\nopenpilot", "scroll to continue",
+      GreyBigButton("engaging\nastralpilot", "scroll to continue",
                     gui_app.texture("icons_mici/wheel.png", 64, 64)),
-      GreyBigButton("", "Engage openpilot with your cruise control buttons.",
+      GreyBigButton("", "Engage Astralpilot with your cruise control buttons.",
                     gui_app.texture("icons_mici/offroad_alerts/green_wheel.png", 64, 64)),
       GreyBigButton("", "While engaged, you can override the accelerator and steering at any time."),
       GreyBigButton("", "Disengage at any time by pressing the brake or your car's cancel button."),
@@ -289,9 +289,9 @@ class TrainingGuideLaneChange(NavScroller):
     self._scroller.add_widgets([
       GreyBigButton("changing\nlanes", "scroll to continue",
                     gui_app.texture("icons_mici/onroad/turn_signal_left.png", 69, 64, flip_x=True)),
-      GreyBigButton("", "openpilot can perform assisted lane changes."),
+      GreyBigButton("", "Astralpilot can perform assisted lane changes."),
       GreyBigButton("", "Above 20 mph (32 km/h), signal and nudge the wheel to initiate."),
-      GreyBigButton("", "Check the lane is clear. Once started, openpilot won't stop for other cars.",
+      GreyBigButton("", "Check the lane is clear. Once started, Astralpilot won't stop for other cars.",
                     gui_app.texture("icons_mici/onroad/blind_spot_left.png", 64, 64)),
       continue_button,
     ])
@@ -305,10 +305,10 @@ class TrainingGuideMaxSpeed(NavScroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton("openpilot adaptive cruise control", "scroll to continue",
+      GreyBigButton("astralpilot adaptive cruise control", "scroll to continue",
                     gui_app.texture("icons_mici/longitudinal/speed_dial.png", 75, 64)),
-      GreyBigButton("", "On certain supported cars, openpilot controls your speed."),
-      GreyBigButton("", "openpilot uses your set speed as a maximum, not a target speed to drive."),
+      GreyBigButton("", "On certain supported cars, Astralpilot controls your speed."),
+      GreyBigButton("", "Astralpilot uses your set speed as a maximum, not a target speed to drive."),
       GreyBigButton("", "It can slow for curves, stop for stop signs, stop for red lights, and more."),
       GreyBigButton("", "Adjust the max speed using your cruise control buttons."),
       continue_button,
@@ -348,7 +348,7 @@ class TermsPage(Scroller):
 
     self._terms_header = GreyBigButton("terms &\nconditions", "scroll to continue",
                                        gui_app.texture("icons_mici/setup/green_info.png", 64, 64))
-    self._must_accept_card = GreyBigButton("", "You must accept the Terms & Conditions to use openpilot.")
+    self._must_accept_card = GreyBigButton("", "You must accept comma's Terms & Conditions to use Astralpilot.")
 
     self._scroller.add_widgets([
       self._terms_header,

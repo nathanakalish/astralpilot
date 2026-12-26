@@ -142,8 +142,8 @@ msgid "Change Language"
 msgstr "Schimbă limba"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Changing this setting will restart openpilot if the car is powered on."
-msgstr "Schimbarea acestei setări va reporni openpilot dacă mașina este pornită."
+msgid "Changing this setting will restart Astralpilot if the car is powered on."
+msgstr "Schimbarea acestei setări va reporni Astralpilot dacă mașina este pornită."
 
 #: openpilot/selfdrive/ui/widgets/pairing_dialog.py
 msgid "Click \"add new device\" and scan the QR code on the right"
@@ -166,8 +166,8 @@ msgid "Decline"
 msgstr "Refuz"
 
 #: openpilot/selfdrive/ui/layouts/onboarding.py
-msgid "Decline, uninstall openpilot"
-msgstr "Refuză și dezinstalează openpilot"
+msgid "Decline, uninstall Astralpilot"
+msgstr "Refuză și dezinstalează Astralpilot"
 
 #: openpilot/selfdrive/ui/layouts/settings/settings.py
 msgid "Developer"
@@ -242,12 +242,12 @@ msgid "Enable Tethering"
 msgstr "Activează partajarea conexiunii"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Enable driver monitoring even when openpilot is not engaged."
-msgstr "Activează monitorizarea șoferului chiar și când openpilot nu este activ."
+msgid "Enable driver monitoring even when Astralpilot is not engaged."
+msgstr "Activează monitorizarea șoferului chiar și când Astralpilot nu este activ."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Enable openpilot"
-msgstr "Activează openpilot"
+msgid "Enable Astralpilot"
+msgstr "Activează Astralpilot"
 
 #: openpilot/system/ui/widgets/network.py
 msgid "Enter APN"
@@ -525,8 +525,8 @@ msgid "Review Training Guide"
 msgstr "Consultă ghidul de instruire"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
-msgid "Review the rules, features, and limitations of openpilot"
-msgstr "Consultă regulile, funcțiile și limitările openpilot"
+msgid "Review the rules, features, and limitations of Astralpilot"
+msgstr "Consultă regulile, funcțiile și limitările Astralpilot"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "SELECT"
@@ -641,12 +641,12 @@ msgid "Waiting to start"
 msgstr "Se așteaptă pornirea"
 
 #: openpilot/selfdrive/ui/layouts/onboarding.py
-msgid "Welcome to openpilot"
-msgstr "Bun venit în openpilot"
+msgid "Welcome to Astralpilot"
+msgstr "Bun venit în Astralpilot"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "When enabled, pressing the accelerator pedal will disengage openpilot."
-msgstr "Când este activată, apăsarea accelerației va dezactiva openpilot."
+msgid "When enabled, pressing the accelerator pedal will disengage Astralpilot."
+msgstr "Când este activată, apăsarea accelerației va dezactiva Astralpilot."
 
 #: openpilot/selfdrive/ui/layouts/sidebar.py
 msgid "Wi-Fi"
@@ -661,12 +661,12 @@ msgid "Wrong password"
 msgstr "Parolă greșită"
 
 #: openpilot/selfdrive/ui/layouts/onboarding.py
-msgid "You must accept the Terms and Conditions in order to use openpilot."
-msgstr "Trebuie să accepți Termenii și condițiile pentru a folosi openpilot."
+msgid "You must accept comma's Terms and Conditions in order to use Astralpilot."
+msgstr "Trebuie să accepți Termenii și condițiile pentru a folosi Astralpilot."
 
 #: openpilot/selfdrive/ui/layouts/onboarding.py
-msgid "You must accept the Terms and Conditions to use openpilot. Read the latest terms at https://comma.ai/terms before continuing."
-msgstr "Trebuie să accepți Termenii și condițiile pentru a folosi openpilot. Citește cele mai recente condiții pe https://comma.ai/terms înainte de a continua."
+msgid "You must accept comma's Terms & Conditions to use Astralpilot. Read the latest terms at https://comma.ai/terms before continuing."
+msgstr "Trebuie să accepți Termenii și condițiile pentru a folosi Astralpilot. Citește cele mai recente condiții pe https://comma.ai/terms înainte de a continua."
 
 #: openpilot/selfdrive/ui/onroad/cabin_camera_dialog.py
 msgid "camera starting"
@@ -735,16 +735,16 @@ msgid "now"
 msgstr "acum"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
-msgid "openpilot Longitudinal Control (Alpha)"
-msgstr "Control longitudinal openpilot (alfa)"
+msgid "Astralpilot Longitudinal Control (Alpha)"
+msgstr "Control longitudinal Astralpilot (alfa)"
 
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
-msgid "openpilot Unavailable"
-msgstr "openpilot nu este disponibil"
+msgid "Astralpilot Unavailable"
+msgstr "Astralpilot nu este disponibil"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
-msgid "openpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."
-msgstr "openpilot necesită montarea dispozitivului la cel mult 4° spre stânga sau dreapta și la cel mult 5° în sus sau 9° în jos."
+msgid "Astralpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."
+msgstr "Astralpilot necesită montarea dispozitivului la cel mult 4° spre stânga sau dreapta și la cel mult 5° în sus sau 9° în jos."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "right"
