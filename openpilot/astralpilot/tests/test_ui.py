@@ -1,6 +1,8 @@
 import os
 import signal
+import time
 from importlib import import_module
+from unittest import mock
 
 import numpy as np
 import raylib_nb as rl
@@ -11,13 +13,14 @@ from openpilot.common.test import OpenpilotTestCase
 
 os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
-from openpilot.astralpilot.ui import theme
+from openpilot.astralpilot.ui import bridge, theme
 from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
 from openpilot.astralpilot.ui.home import HomeLayout
 from openpilot.astralpilot.ui.onroad import ModelRenderer
 from openpilot.astralpilot.ui.settings import AstralpilotLayout, SettingsLayout
 from openpilot.astralpilot.ui.state import State, state
-from openpilot.astralpilot.ui.tailscale import NetworkLayout, get_state, summary
+from openpilot.astralpilot.ui.network import NetworkLayout
+from openpilot.astralpilot.ui.tailscale import get_state, summary
 from openpilot.astralpilot.ui.title import Title
 from openpilot.astralpilot.version import VERSION
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
@@ -53,7 +56,7 @@ class TestState(OpenpilotTestCase):
                        (onroad + "cameraview.py", "state.road_view_color"), ("openpilot/selfdrive/ui/ui_state.py", "own_state.update("),
                        ("openpilot/system/ui/spinner.py", "star_texture("), ("openpilot/system/updated/updated.py", "read_version("),
                        ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc"),
-                       ("openpilot/selfdrive/ui/mici/layouts/settings/settings.py", "astralpilot.ui.tailscale import NetworkLayout"),
+                       ("openpilot/selfdrive/ui/mici/layouts/settings/settings.py", "astralpilot.ui.network import NetworkLayout"),
                        ("openpilot/system/manager/process_config.py", "procs += own_procs")):
       with open(os.path.join(BASEDIR, path)) as f:
         assert line in f.read(), f"{path} lost {line}"
@@ -161,6 +164,62 @@ class TestScreens(OpenpilotTestCase):
     assert summary(get_state()) == "no internet" and "No internet" in page._info.value
     page.hide_event()
     assert not page._keep_awake
+    self.draw(network)
+
+  def test_bridge_page(self):
+    network = NetworkLayout()
+    page = network._bridge_layout
+    assert network._scroller.items[3] is network._bridge_button
+    params = ui_state.params
+
+    def look(expected: str, scan: bool, unpair: bool) -> str:
+      page.show_event()
+      self.draw(page)
+      assert bridge.summary(bridge.get_state()) == expected
+      assert (page._scan.is_visible, page._unpair.is_visible) == (scan, unpair)
+      return page._info.value
+
+    look("not paired", True, False)
+    params.put("BridgeState", {"state": "on", "files": 0, "bytes": 0, "seen": 0}, block=True)
+    look("not paired", True, False)  # left over from a pairing that is gone
+    for name, words in (("refused", "no longer works"), ("not_found", "same network"), ("removed", "removed in the bridge")):
+      params.put("BridgeState", {"state": name}, block=True)
+      assert words in look("removed" if name == "removed" else "pairing failed", True, False)
+
+    page._on_code("astralpilot://pair?made-up")
+    assert look("pairing", False, False) == "Pairing..."
+    params.remove("BridgeCode")
+    params.put("BridgeLink", {"addresses": ["192.168.1.20:8471"], "fingerprint": "x", "token": "x"}, block=True)
+    params.remove("BridgeState")
+    look("connecting", False, True)
+    params.put("BridgeState", {"state": "on", "files": 0, "bytes": 0, "seen": 0}, block=True)
+    assert look("has all drives", False, True) == "Your bridge has all drives."
+    params.put("BridgeState", {"state": "on", "files": 14, "bytes": 183_500_800, "seen": 0}, block=True)
+    assert look("184 MB to go", False, True) == "14 files to go, 184 MB."
+    params.put_bool("NetworkMetered", True, block=True)
+    assert "isn't metered" in look("184 MB to go", False, True)
+    params.put("BridgeState", {"state": "unreachable", "seen": time.time_ns() // 10**9 - 3 * 3600}, block=True)
+    assert "Last contact 3 hours ago." in look("out of reach", False, True)
+    params.put("BridgeState", {"state": "unreachable"}, block=True)
+    look("out of reach", False, True)
+    params.put("BridgeState", {"state": "unreachable", "seen": time.time_ns() // 10**9 + 10_000}, block=True)
+    assert "Last contact" not in look("out of reach", False, True)  # this device's clock is behind
+    params.put("BridgeState", {"state": "full", "files": 1, "bytes": 10**6}, block=True)
+    assert "no space" in look("bridge is full", False, True)
+    params.put("BridgeState", {"state": "pairing"}, block=True)
+    look("connecting", False, True)
+    page._on_unpair()
+    look("not paired", True, False)
+    params.put("BridgeState", {"state": "pairing"}, block=True)  # it lost power while pairing
+    look("not paired", True, False)
+
+    with mock.patch.object(device, "set_override_interactive_timeout") as awake:
+      gui_app.push_widget(page)
+      page._on_scan()
+      assert awake.call_args.args == (bridge.PAIRING_TIMEOUT,)
+      gui_app.pop_widget()
+      page._refresh()
+      assert awake.call_args.args == (None,)
     self.draw(network)
 
   def test_our_settings_page_follows_changes_from_outside(self):

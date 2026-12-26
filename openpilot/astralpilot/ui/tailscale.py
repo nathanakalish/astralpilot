@@ -6,11 +6,9 @@ import raylib_nb as rl
 
 from openpilot.astralpilot.ui.star import texture_from_pixels
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
-from openpilot.selfdrive.ui.mici.layouts.settings.network.network_layout import NetworkLayoutMici
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, GreyBigButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.qr import QR
 from openpilot.selfdrive.ui.ui_state import device, ui_state
-from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import NavScroller
 
@@ -156,22 +154,3 @@ class TailscaleLayout(NavScroller):
     if rl.get_time() >= self._next_refresh:
       self._next_refresh = rl.get_time() + REFRESH
       self._refresh()
-
-
-class NetworkLayout(NetworkLayoutMici):
-  """openpilot's network settings with one button more"""
-  def __init__(self):
-    super().__init__()
-    self._tailscale_layout = TailscaleLayout()
-    self._tailscale_button = BigButton("tailscale", "", nodes_texture(64),
-                                       description="Reach this device from your own phone and computers, wherever they are.")
-    self._tailscale_button.set_click_callback(lambda: gui_app.push_widget(self._tailscale_layout))
-    self._scroller.add_widget(self._tailscale_button)
-    self._scroller.items.insert(2, self._scroller.items.pop())  # after Wi-Fi and cellular
-    self._tailscale_refresh = 0.0
-
-  def _update_state(self):
-    super()._update_state()
-    if rl.get_time() >= self._tailscale_refresh:
-      self._tailscale_refresh = rl.get_time() + REFRESH
-      self._tailscale_button.set_value(summary(get_state()))

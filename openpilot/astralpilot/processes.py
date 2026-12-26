@@ -9,6 +9,11 @@ def tailscale(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("TailscaleEnabled")
 
 
+def bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get("BridgeLink") is not None or params.get("BridgeCode") is not None
+
+
 procs = [
   DaemonProcess("tailscale", "openpilot.astralpilot.tailscale.daemon", "TailscalePid", tailscale, enabled=not PC),
+  DaemonProcess("bridge", "openpilot.astralpilot.bridge", "BridgePid", bridge, enabled=not PC),
 ]
