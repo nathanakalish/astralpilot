@@ -54,11 +54,11 @@ class TestClient(OpenpilotTestCase):
     return result
 
   def test_install(self):
-    assert self.tailscale.our_version() is None
+    assert not self.tailscale.ours()
     percent: list[int] = []
     assert self.install(package(content=os.urandom(1 << 20)), progress=percent.append)
-    assert self.tailscale.our_version() == VERSION and percent[-1] == 100 and percent == sorted(percent)
-    assert sorted(p.name for p in self.dir.iterdir()) == ["tailscale", "tailscaled", "version"]
+    assert self.tailscale.ours() and percent[-1] == 100 and percent == sorted(percent)
+    assert sorted(p.name for p in self.dir.iterdir()) == ["ours", "tailscale", "tailscaled"]
     assert os.access(self.dir / "tailscaled", os.X_OK) and self.dir.stat().st_mode & 0o077 == 0
 
   def test_a_wrong_download_changes_nothing(self):
@@ -66,8 +66,8 @@ class TestClient(OpenpilotTestCase):
     for data, checksum in ((package(content=b"bad"), "0" * 64), (b"not a package", None), (package(programs=("tailscale",)), None)):
       with self.assertRaises((ValueError, KeyError, tarfile.TarError)):
         self.install(data, checksum)
-      assert (self.dir / "tailscaled").read_bytes() == b"good" and self.tailscale.our_version() == VERSION
-      assert sorted(p.name for p in self.dir.iterdir()) == ["tailscale", "tailscaled", "version"]
+      assert (self.dir / "tailscaled").read_bytes() == b"good" and self.tailscale.ours()
+      assert sorted(p.name for p in self.dir.iterdir()) == ["ours", "tailscale", "tailscaled"]
     assert not self.install(package(content=b"new"), keep_going=lambda: False)
     assert (self.dir / "tailscaled").read_bytes() == b"good"
 
@@ -121,14 +121,24 @@ class TestClient(OpenpilotTestCase):
     for name in ("tailscale", "tailscaled"):
       (self.dir / name).touch()
     other = "/data/mine/s.sock"
-    for version, running, systemd, stopped in ((False, other, False, False), (False, ours, False, False), (True, other, False, False),
+    for is_ours, running, systemd, stopped in ((False, other, False, False), (False, ours, False, False), (True, other, False, False),
                                                (True, ours, True, False), (True, ours, False, True)):
-      (self.dir / "version").write_text(VERSION) if version else (self.dir / "version").unlink(missing_ok=True)
+      (self.dir / "ours").touch() if is_ours else (self.dir / "ours").unlink(missing_ok=True)
       self.running = running
       with mock.patch.object(client.subprocess, "run") as run, mock.patch.object(client, "SYSTEMD", self.dir if systemd else self.dir / "none"):
         self.tailscale.stop()
       commands = [c.args[0] for c in run.call_args_list]
       assert commands[0] == ["systemctl", "stop", client.UNIT] and (["pkill", "-x", "tailscaled"] in commands) == stopped
+
+  def test_the_updater_is_tailscales_own(self):
+    self.install(package(content=b"""#!/bin/sh
+[ "$*" = "update --yes" ] && [ ! -e "$XDG_CACHE_HOME" ] || exit 1
+mkdir "$XDG_CACHE_HOME" && echo new > "$XDG_CACHE_HOME/x" && mv "$XDG_CACHE_HOME/x" "${0}d"
+"""))
+    before = self.tailscale.build()
+    assert self.tailscale.build() == before and self.tailscale.update().wait(10) == 0
+    assert self.tailscale.build() != before and (self.dir / "tailscaled").read_bytes() == b"new\n" and self.tailscale.ours()
+    assert self.tailscale.update().wait(10) == 0  # what an earlier one left behind is gone
 
   def test_signing_in_keeps_the_owners_settings(self):
     self.running = "/s"
@@ -153,25 +163,30 @@ class TestClient(OpenpilotTestCase):
 
 class FakeTailscale:
   def __init__(self):
-    self.version: str | None = None
+    self.ours_there = False
     self.running = False
     self.state: dict = {"BackendState": "NeedsLogin"}
     self.calls: list[str] = []
     self.broken: Exception | None = None
     self.owners = False  # the programs are there, but not from us
-    self.days = 0
+    self.updates: list[mock.Mock] = []  # what the updater came to
+    self.build_number = 1
 
   def find(self):
     return "/s" if self.running else None
 
   def installed(self):
-    return self.version is not None or self.owners
+    return self.ours_there or self.owners
 
-  def our_version(self):
-    return self.version
+  def ours(self):
+    return self.ours_there
 
-  def age(self):
-    return self.days * 24 * 3600
+  def build(self):
+    return self.build_number, 0
+
+  def update(self):
+    self.calls.append("update")
+    return self.updates.pop(0)
 
   def connect(self):
     self.calls.append("connect")
@@ -182,7 +197,7 @@ class FakeTailscale:
       raise self.broken
     progress(50)
     if keep_going():
-      self.version = VERSION
+      self.ours_there = True
       return True
     return False
 
@@ -236,7 +251,7 @@ class TestDaemon(OpenpilotTestCase):
     assert self.tailscale.calls == ["install", "start", "sign_in"]
 
   def test_a_link_is_renewed_and_a_failed_request_repeated(self):
-    self.tailscale.version, self.tailscale.running = VERSION, True
+    self.tailscale.ours_there = self.tailscale.running = True
     self.steps()
     self.steps(1, daemon.NEW_LINK + 1)
     assert self.tailscale.calls == ["sign_in", "sign_in"]
@@ -246,7 +261,7 @@ class TestDaemon(OpenpilotTestCase):
     assert self.tailscale.calls.count("no link") == 3
 
   def test_every_answer_is_shown(self):
-    self.tailscale.version, self.tailscale.running = VERSION, True
+    self.tailscale.ours_there = self.tailscale.running = True
     for state, shown in (({}, "starting"), ({"BackendState": "NoState"}, "starting"), ({"BackendState": "NeedsMachineAuth"}, "approval"),
                          ({"BackendState": "Stopped"}, "stopped"), ({"BackendState": "Running"}, "on"), ({"BackendState": "Running", "Self": None}, "on"),
                          ({"BackendState": "NeedsLogin", "AuthURL": "https://x"}, "sign_in")):
@@ -269,10 +284,10 @@ class TestDaemon(OpenpilotTestCase):
     self.steps(300, 1)
     self.tailscale.broken = None
     self.steps(1, 11)
-    assert self.tailscale.version == VERSION
+    assert self.tailscale.ours()
 
   def test_offline_is_shown_and_a_sign_out_waits_for_internet(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = VERSION, True, {"BackendState": "Running", "Self": {"Online": False}}
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running", "Self": {"Online": False}}
     self.params.put_bool("TailscaleSignOut", True, block=True)
     assert self.steps(5)["online"] is False and self.tailscale.calls == []
     self.tailscale.state = {"BackendState": "Running", "Self": {"Online": True}}
@@ -280,7 +295,7 @@ class TestDaemon(OpenpilotTestCase):
     assert self.tailscale.calls == ["sign_out", "sign_in"] and not self.params.get_bool("TailscaleSignOut")
 
   def test_a_failed_sign_out_does_not_leave_it_stopped(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = VERSION, True, {"BackendState": "Running"}
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running"}
     self.tailscale.broken = ConnectionResetError()
     self.params.put_bool("TailscaleSignOut", True, block=True)
     self.steps(2)
@@ -291,11 +306,12 @@ class TestDaemon(OpenpilotTestCase):
     self.steps()
     assert self.tailscale.calls == ["start"]
     self.tailscale.state = {"BackendState": "Running"}
-    self.steps(3)
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.steps(3, daemon.UPDATE)
     assert self.tailscale.calls == ["start"]
 
   def test_a_restarting_one_is_not_replaced_at_once(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = VERSION, True, {"BackendState": "Running"}
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running"}
     self.steps()
     self.tailscale.running = False
     self.steps(4, 3)
@@ -304,7 +320,7 @@ class TestDaemon(OpenpilotTestCase):
     assert self.tailscale.calls == ["start"]
 
   def test_connects_once_when_it_was_told_to_disconnect(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = VERSION, True, {"BackendState": "Stopped"}
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Stopped"}
     assert self.steps(4) == {"state": "stopped"} and self.tailscale.calls == ["connect"]
 
   def test_no_download_before_the_clock_is_right(self):
@@ -312,36 +328,48 @@ class TestDaemon(OpenpilotTestCase):
       assert self.steps()["state"] == "waiting" and self.tailscale.calls == []
 
   def test_sign_out(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = VERSION, True, {"BackendState": "Running"}
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running"}
     self.steps()
     self.params.put_bool("TailscaleSignOut", True, block=True)
     assert self.steps(2)["state"] == "sign_in"
     assert self.tailscale.calls == ["sign_out", "sign_in"] and not self.params.get_bool("TailscaleSignOut")
 
-  def test_an_update_waits_until_parked(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = "1.0.0", True, {"BackendState": "Running"}
+  def updater(self, returncode: int | None) -> mock.Mock:
+    process = mock.Mock(returncode=returncode)
+    process.poll = lambda: process.returncode
+    self.tailscale.updates.append(process)
+    return process
+
+  def test_it_updates_itself_and_is_restarted(self):
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running"}
     self.params.put_bool("IsOffroad", False, block=True)
-    self.steps(3)
-    assert self.tailscale.calls == []
+    process = self.updater(None)
+    self.steps(3, daemon.FIRST_UPDATE)
+    assert self.tailscale.calls == []  # not while driving
     self.params.put_bool("IsOffroad", True, block=True)
-    self.params.put_bool("NetworkMetered", True, block=True)
-    self.steps(3)
-    assert self.tailscale.calls == []  # not over cellular, but for once in a while
-    self.tailscale.days = 31
+    self.steps(5)
+    assert self.tailscale.calls == ["update"]  # it takes its time, and nothing else waits for it
+    self.tailscale.build_number, process.returncode = 2, 0
     self.steps(2)
-    assert self.tailscale.calls == ["install", "stop", "start"] and self.tailscale.version == VERSION
+    assert self.tailscale.calls == ["update", "stop", "start"]
+    self.updater(0)  # a day later there is nothing new
+    self.steps(1, daemon.UPDATE)
+    assert self.steps(5)["state"] == "on" and self.tailscale.calls == ["update", "stop", "start", "update"]
 
   def test_a_failed_update_disturbs_nothing(self):
-    self.tailscale.version, self.tailscale.running, self.tailscale.state = "1.0.0", True, {"BackendState": "Running"}
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running"}
     self.params.put_bool("IsOffroad", True, block=True)
-    self.tailscale.broken = ValueError("the download is damaged")
-    assert self.steps(20)["state"] == "on" and self.tailscale.calls == ["install"]
+    self.updater(1), self.updater(None)
+    self.steps(1, daemon.FIRST_UPDATE)
+    assert self.steps(20)["state"] == "on" and self.tailscale.calls == ["update"]
+    self.steps(1, daemon.UPDATE_RETRY)
+    assert self.tailscale.calls == ["update"] * 2
     self.params.put_bool("TailscaleSignOut", True, block=True)
     self.steps()
-    assert self.tailscale.calls[:2] == ["install", "sign_out"]
+    assert self.tailscale.calls[:3] == ["update", "update", "sign_out"]
 
   def test_switching_off(self):
-    self.tailscale.version, self.tailscale.running = VERSION, True
+    self.tailscale.ours_there = self.tailscale.running = True
     self.steps()
     self.params.put_bool("TailscaleEnabled", False, block=True)
     self.daemon.run()

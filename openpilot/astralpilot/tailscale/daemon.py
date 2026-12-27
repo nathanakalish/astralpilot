@@ -4,11 +4,12 @@
 A daemon, as athenad: it outlives a restart of openpilot, and openpilot drives on without it.
 """
 import os
+import subprocess
 import time
 import urllib.error
 from collections.abc import Callable
 
-from openpilot.astralpilot.tailscale.client import VERSION, Tailscale
+from openpilot.astralpilot.tailscale.client import Tailscale
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
@@ -17,8 +18,9 @@ NEW_LINK = 20 * 60  # s: a sign-in link doesn't last forever
 GONE = 15  # s without a tailscaled before we start one: whoever runs it may be restarting it
 RETRY = (5, 15, 60, 300)  # s after a failed download or start
 NO_INTERNET_RETRY = 10  # s
+FIRST_UPDATE = 5 * 60  # s after the start, when nothing else is going on any more
+UPDATE = 24 * 60 * 60  # s between two looks for an update
 UPDATE_RETRY = 60 * 60  # s
-METERED_UPDATE_AGE = 30 * 24 * 60 * 60  # s: over cellular, 31 MB are fine now and then
 
 
 class Daemon:
@@ -26,7 +28,9 @@ class Daemon:
     self.params, self.tailscale, self.clock = params, tailscale, clock
     self.shown: dict | None = None
     self.failures = 0
-    self.next_start = self.next_update = 0.0
+    self.next_start = 0.0
+    self.next_update = clock() + FIRST_UPDATE
+    self.updater: tuple[subprocess.Popen, tuple[int, int]] | None = None  # while it runs, and which program was there before
     self.last_seen: float | None = None  # when a tailscaled last ran
     self.asked: float | None = None  # when for a sign-in link
     self.reconnected = False
@@ -117,23 +121,22 @@ class Daemon:
       self.failed("download failed")
 
   def update(self) -> None:
-    """A newer Tailscale comes with a newer Astralpilot, and only goes in while parked"""
-    def parked() -> bool:
-      return self.enabled() and self.params.get_bool("IsOffroad")
-
-    installed = self.tailscale.our_version()
-    if installed in (None, VERSION) or self.clock() < self.next_update or not parked():
-      return
-    if self.params.get_bool("NetworkMetered") and self.tailscale.age() < METERED_UPDATE_AGE:
-      return
-    self.next_update = self.clock() + UPDATE_RETRY
-    try:
-      if self.tailscale.install(keep_going=parked):
-        cloudlog.event("tailscale updated", old=installed, new=VERSION)
+    """Tailscale updates itself. Only the restart into the new version is up to us: its updater doesn't know how ours is started"""
+    if self.updater is not None:
+      process, before = self.updater
+      if process.poll() is None:
+        return
+      self.updater = None
+      if self.tailscale.build() != before:
+        cloudlog.event("tailscale updated")
         self.tailscale.stop()
         self.last_seen = None  # start the new one right away
-    except Exception:
-      cloudlog.exception("tailscale: update failed")
+      elif process.returncode != 0:
+        cloudlog.error(f"tailscale: the updater ended with {process.returncode}")
+        self.next_update = self.clock() + UPDATE_RETRY
+    elif self.clock() >= self.next_update and self.params.get_bool("IsOffroad") and self.tailscale.ours():
+      self.next_update = self.clock() + UPDATE
+      self.updater = self.tailscale.update(), self.tailscale.build()
 
   def run(self) -> None:
     while self.enabled():

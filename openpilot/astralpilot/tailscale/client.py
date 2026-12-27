@@ -1,4 +1,4 @@
-"""Tailscale on the comma: its official build, kept in /data/tailscale, so updates of openpilot and of the OS don't touch it.
+"""Tailscale on the comma: its official build, kept in /data/tailscale, so updates of openpilot and of the OS don't touch it. It brings its own updater.
 
 A Tailscale that already runs on the device is used as it is.
 """
@@ -9,12 +9,11 @@ import os
 import socket
 import subprocess
 import tarfile
-import time
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-VERSION = "1.106.6"
+VERSION = "1.106.6"  # the one to start with
 SHA256 = {  # from pkgs.tailscale.com/stable/tailscale_<version>_<machine>.tgz.sha256
   "arm64": "76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28",
   "amd64": "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7",
@@ -84,19 +83,17 @@ class Tailscale:
   def installed(self) -> bool:
     return all((self.dir / program).is_file() for program in PROGRAMS)
 
-  def our_version(self) -> str | None:
-    """Of the programs we installed. None without any, or if they are the owner's own: those are used, but never replaced or stopped."""
-    try:
-      return (self.dir / "version").read_text().strip() if self.installed() else None
-    except OSError:
-      return None
+  def ours(self) -> bool:
+    """Whether we installed them. The owner's own are used, but never replaced or stopped."""
+    return self.installed() and (self.dir / "ours").exists()
 
-  def age(self) -> float:
-    """Seconds since we installed them"""
-    return time.time() - (self.dir / "version").stat().st_mtime  # noqa: TID251 (files have wall clock times)
+  def build(self) -> tuple[int, int]:
+    """Changes when the program is replaced"""
+    stat = (self.dir / "tailscaled").stat()
+    return stat.st_ino, stat.st_mtime_ns
 
   def install(self, progress: Callable[[int], None] = lambda percent: None, keep_going: Callable[[], bool] = lambda: True) -> bool:
-    """Downloads and checks our version, and puts it in place. False when told to stop."""
+    """Downloads and checks the first version, and puts it in place. False when told to stop."""
     self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     package = self.dir / "download.tgz"
     new = {program: self.dir / f"{program}.new" for program in PROGRAMS}
@@ -124,13 +121,22 @@ class Tailscale:
             f.flush()
             os.fsync(f.fileno())
           path.chmod(0o755)
-      for program, path in new.items():  # a running program keeps its old file
+      for program, path in new.items():
         os.replace(path, self.dir / program)
-      (self.dir / "version").write_text(VERSION + "\n")
+      (self.dir / "ours").touch()
       return True
     finally:
       for path in (package, *new.values()):
         path.unlink(missing_ok=True)
+
+  def update(self) -> subprocess.Popen:
+    """Starts Tailscale's own updater: it looks for a newer version, checks who signed it, and puts it in place. Tailscale's auto-update setting would run it
+    as well, but only finds programs in /usr, which can't be written to here."""
+    cache = self.dir / "cache"  # the usual place can't be written to either
+    subprocess.run([*self.sudo, "rm", "-rf", str(cache)], check=False, timeout=30, capture_output=True)  # left behind when the power went
+    gently = ("env", f"XDG_CACHE_HOME={cache}", "nice", "-n", "15", "timeout", "1800")
+    return subprocess.Popen([*self.sudo, *gently, str(self.dir / "tailscale"), "update", "--yes"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
   # ***** running *****
 
@@ -141,7 +147,7 @@ class Tailscale:
   def stop(self) -> None:
     """Only the one start.sh started"""
     subprocess.run([*self.sudo, "systemctl", "stop", UNIT], check=False, timeout=30, capture_output=True)
-    if not SYSTEMD.is_dir() and self.our_version() is not None and self.find() == str(self.dir / "tailscaled.sock"):
+    if not SYSTEMD.is_dir() and self.ours() and self.find() == str(self.dir / "tailscaled.sock"):
       subprocess.run([*self.sudo, "pkill", "-x", "tailscaled"], check=False, timeout=30, capture_output=True)
 
   def status(self) -> dict | None:
@@ -174,7 +180,7 @@ class Tailscale:
   def sign_in(self) -> None:
     """Asks for a sign-in link, which status() then has as AuthURL. Not with `tailscale login`: that starts over with empty settings, and an expired sign-in
     could no longer be extended in the admin console."""
-    if self.our_version() is not None and not (configured := self.dir / "configured").exists():
+    if self.ours() and not (configured := self.dir / "configured").exists():
       # the device's own DNS stays as it is, and it takes no routes from others. The owner can change these later
       if self._command("set", "--accept-dns=false", "--accept-routes=false", f"--hostname={NAME}"):
         configured.touch()
