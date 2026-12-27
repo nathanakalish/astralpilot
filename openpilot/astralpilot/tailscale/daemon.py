@@ -145,6 +145,8 @@ class Daemon:
       except Exception:
         self.failed("unexpected error")
       time.sleep(1)
+    if self.updater is not None:
+      self.updater[0].terminate()
     self.tailscale.stop()
     self.params.remove("TailscaleState")
 

@@ -368,6 +368,15 @@ class TestDaemon(OpenpilotTestCase):
     self.steps()
     assert self.tailscale.calls[:3] == ["update", "update", "sign_out"]
 
+  def test_switching_off_ends_the_updater(self):
+    self.tailscale.ours_there, self.tailscale.running, self.tailscale.state = True, True, {"BackendState": "Running"}
+    self.params.put_bool("IsOffroad", True, block=True)
+    process = self.updater(None)
+    self.steps(1, daemon.FIRST_UPDATE)
+    self.params.put_bool("TailscaleEnabled", False, block=True)
+    self.daemon.run()
+    assert process.terminate.called and self.tailscale.calls == ["update", "stop"]
+
   def test_switching_off(self):
     self.tailscale.ours_there = self.tailscale.running = True
     self.steps()

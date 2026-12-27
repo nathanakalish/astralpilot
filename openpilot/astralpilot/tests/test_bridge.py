@@ -5,7 +5,9 @@ import hashlib
 import http.server
 import json
 import os
+import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -269,6 +271,17 @@ class TestClient(BridgeTest):
     bridge.tell({"a": 1})
     bridge.tell({"a": 2})
     assert self.bridge.states == [{"a": 1}, {"a": 2}]
+
+  def test_nothing_is_sent_on_after_it_gave_up(self):
+    # what the system still holds could arrive after something newer
+    bridge = self.client()
+    bridge.sync([])
+    assert bridge.connection is not None
+    sock = bridge.connection.sock
+    with mock.patch.object(bridge.connection, "getresponse", side_effect=TimeoutError), mock.patch.object(sock, "close"), self.assertRaises(Unreachable):
+      bridge.take("req_1")
+    assert struct.unpack("ii", sock.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 8)) == (1, 0)
+    sock.close()
 
   def test_trouble_in_the_bridge(self):
     self.bridge.fail_with = 500

@@ -13,6 +13,7 @@ import json
 import re
 import socket
 import ssl
+import struct
 from collections.abc import Callable, Iterable
 from typing import Self
 from urllib.parse import parse_qs, urlsplit
@@ -95,6 +96,13 @@ class Bridge:
       with contextlib.suppress(OSError):
         connection.sock.shutdown(socket.SHUT_RDWR)
 
+  def give_up(self) -> None:
+    """Closes the connection and throws away what didn't get through. The system would go on sending it, and an old state could arrive after a newer one"""
+    if self.connection is not None and self.connection.sock is not None:
+      with contextlib.suppress(OSError):
+        self.connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    self.close()
+
   def close(self) -> None:
     if self.connection is not None:
       self.connection.close()
@@ -131,7 +139,7 @@ class Bridge:
       answer = json.loads(data) if data else {}
       answer = answer if isinstance(answer, dict) else {}
     except (OSError, http.client.HTTPException, ValueError) as e:
-      self.close()
+      self.give_up()
       if reused and path in ("/sync", "/state"):  # the bridge ends a connection nobody used for a while. Saying these twice does no harm
         return self.call(method, path, body, headers, timeout)
       raise Unreachable(str(e)) from e
