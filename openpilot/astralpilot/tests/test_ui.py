@@ -239,6 +239,7 @@ class TestScreens(OpenpilotTestCase):
       DrivingLayoutMici()
       DeviceLayoutMici()
       AstralpilotLayout()
+      NetworkLayout()
     seen = {title: (text, tuple(getattr(w, "_options", ())), getattr(w, "param", getattr(w, "_param", ""))) for title, text, w in widgets}
     for _, group in bridge_settings.GROUPS:
       for s in group:

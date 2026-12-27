@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from openpilot.astralpilot.bridge import client, link, requests, settings, software
+from openpilot.astralpilot.bridge import client, link, network, requests, settings, software
 from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, parse_code
 from openpilot.astralpilot.bridge.link import HANDED_OVER, Link, hardware_id
 from openpilot.astralpilot.bridge.requests import Requests, do, this_device
@@ -28,6 +28,7 @@ from openpilot.astralpilot.bridge.settings import ONLY_OFF
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.ui.lib.prime_state import PrimeState, PrimeType
 from openpilot.system.loggerd import xattr_cache
 from openpilot.system.manager.process import DaemonProcess
 from openpilot.system.manager.process_config import managed_processes
@@ -639,9 +640,62 @@ class TestSettings(BridgeTest):
     assert settings.change(device, {"LongitudinalPersonality": "relaxed"}) is None and self.params.get("LongitudinalPersonality") == 2
     assert not this_device(self.params).controls_speed  # no car seen yet
 
+  def test_cellular_metered_is_there_when_the_screen_has_it(self):
+    # it decides whether drives are sent over cellular
+    self.params.put_bool("GsmMetered", True, block=True)
+    assert settings.change(self.device(), {"GsmMetered": False}) is None and not self.params.get_bool("GsmMetered")
+    for prime in PrimeType:
+      self.params.put("PrimeType", int(prime), block=True)
+      assert ("GsmMetered" in self.values(self.device())) == (not PrimeState().is_full_prime()), prime
+
   def test_nothing_that_could_cut_it_off(self):
     keys = {s.key for _, group in settings.GROUPS for s in group}
-    assert not [k for k in keys if any(word in k for word in ("Tailscale", "Bridge", "Ssh", "Adb", "Gsm", "Network", "Joystick", "Maneuver", "Do"))]
+    assert not [k for k in keys if any(word in k for word in ("Tailscale", "Bridge", "Ssh", "Adb", "Roaming", "Apn", "Network", "Joystick", "Maneuver", "Do"))]
+
+
+class TestNetwork(BridgeTest):
+  def look(self) -> dict:
+    return network.describe(self.params)
+
+  def test_wifi(self):
+    status = {"ssid": "Zo\\xc3\\xab", "ip_address": "192.168.1.23", "wpa_state": "COMPLETED"}
+    with mock.patch.object(network, "wpa_supplicant_cmd", return_value=status):
+      assert self.look() == {"kind": "wifi", "name": "Zoë", "technology": None, "address": "192.168.1.23", "metered": False,
+                             "tailscale": {"state": "off", "name": None, "address": None, "sign_in_ends": None}}
+    with mock.patch.object(network, "wpa_supplicant_cmd", side_effect=TimeoutError):  # just connecting
+      assert (self.look()["kind"], self.look()["name"]) == ("wifi", None)
+    assert network.readable("half \\x") == "half \\x"
+
+  def test_cellular(self):
+    self.params.put_bool("NetworkMetered", True, block=True)
+    self.network(log.DeviceState.NetworkType.cell4G)
+    for operator, name in (("T-Mobile", "T-Mobile"), ("310260", None), ("", None)):
+      with mock.patch.object(network.HARDWARE, "get_modem_state", lambda operator=operator: {"operator": operator, "imei": "secret"}, create=True):
+        seen = self.look()
+      assert (seen["kind"], seen["name"], seen["technology"], seen["address"], seen["metered"]) == ("cellular", name, "LTE", None, True)
+      assert "secret" not in str(seen)
+    self.network(log.DeviceState.NetworkType.none)
+    assert self.look()["kind"] == "none" and self.look()["technology"] is None
+
+  def test_tailscale(self):
+    self.params.put_bool("TailscaleEnabled", True, block=True)
+    connected = {"state": "on", "name": "comma.example.ts.net", "ip": "100.64.0.1", "expires": "2027-06-24", "online": True}
+    for state, told in ((connected, "on"), ({"state": "sign_in", "url": "https://login.tailscale.com/a/secret"}, "needs_sign_in"),
+                        ({"state": "starting"}, "not_connected"), ({"state": "stopped"}, "not_connected")):
+      self.params.put("TailscaleState", state, block=True)
+      seen = self.look()["tailscale"]
+      assert seen["state"] == told and "secret" not in str(seen)
+    self.params.put("TailscaleState", connected, block=True)
+    assert self.look()["tailscale"] == {"state": "on", "name": "comma.example.ts.net", "address": "100.64.0.1", "sign_in_ends": "2027-06-24"}
+    self.params.put_bool("TailscaleEnabled", False, block=True)
+    assert self.look()["tailscale"]["state"] == "off"
+
+  def test_it_does_not_look_all_the_time(self):
+    there = network.Network(self.params, clock=lambda: self.now)
+    with mock.patch.object(network, "describe", side_effect=[{"a": 1}, {"a": 2}]):
+      assert there() == there() == {"a": 1}
+      self.now += network.AGAIN + 1
+      assert there() == {"a": 2}
 
 
 class TestSoftware(BridgeTest):

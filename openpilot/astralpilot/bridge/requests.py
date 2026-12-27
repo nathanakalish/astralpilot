@@ -10,6 +10,7 @@ from collections.abc import Callable
 from opendbc.car.structs import car
 from openpilot.astralpilot.bridge import settings, software
 from openpilot.astralpilot.bridge.client import Bridge, NotPaired, Pairing, Unreachable
+from openpilot.astralpilot.bridge.network import Network
 from openpilot.astralpilot.bridge.settings import Device
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
@@ -28,8 +29,8 @@ def this_device(params: Params) -> Device:
   return Device(params, controls_speed)
 
 
-def state(device: Device) -> dict:
-  return {"settings": settings.describe(device), "software": software.describe(device)}
+def state(device: Device, network: Network) -> dict:
+  return {"settings": settings.describe(device), "software": software.describe(device), "network": network()}
 
 
 def do(device: Device, what: str, values: dict) -> str | None:
@@ -49,6 +50,7 @@ class Requests:
     self.params, self.pairing = params, pairing
     self.waiter, self.teller = Bridge(pairing, about), Bridge(pairing, about)
     self.told: dict | None = None
+    self.network = Network(params)
     self.stopped = threading.Event()
     self.threads = [threading.Thread(target=self.keep, args=(work, pause), daemon=True) for work, pause in ((self.listen, BREATHER), (self.tell, LOOK))]
 
@@ -81,7 +83,7 @@ class Requests:
         failures += 1
 
   def tell(self) -> None:
-    now = state(this_device(self.params))
+    now = state(this_device(self.params), self.network)
     if now != self.told:
       self.teller.tell(now)
       self.told = now
@@ -95,7 +97,7 @@ class Requests:
     refused = do(device, what, values)
     cloudlog.event("bridge: request", what=what, settings=sorted(values), refused=refused)
     try:  # first, so whoever asked sees it at once. Over this connection, because the other one may have been quiet for too long
-      self.waiter.tell(state(this_device(self.params)))
+      self.waiter.tell(state(this_device(self.params), self.network))
     except Unreachable as e:  # the answer matters more
       cloudlog.warning(f"bridge: {e}")
     self.told = None  # the other thread may be sending an older state right now, so it looks again

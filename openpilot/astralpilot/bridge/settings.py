@@ -1,6 +1,6 @@
 """The settings somebody can change over the bridge, with the same words and rules as on this device's own screen. tests/test_bridge.py compares the two.
 
-Left out on purpose: whatever could cut the device off (networks, Tailscale), developer switches, SSH, resets.
+Left out on purpose: whatever could cut the device off (Wi-Fi, roaming, Tailscale), developer switches, SSH, resets.
 """
 import dataclasses
 from collections.abc import Callable
@@ -9,6 +9,7 @@ from openpilot.common.params import Params
 
 ONLY_OFF = "Only while the car is off"
 LOCKED = "Locked on this device"
+PRIME_LITE = 2  # of prime_state.PrimeType, which would load a lot: the only plan without a SIM
 
 
 @dataclasses.dataclass(frozen=True)
@@ -16,6 +17,12 @@ class Device:
   """What decides whether a setting is there, and can be changed"""
   params: Params
   controls_speed: bool  # openpilot does, on this car
+
+  @property
+  def full_prime(self) -> bool:
+    """comma's own SIM is always metered"""
+    prime = self.params.get("PrimeType") or 0
+    return prime > 0 and prime != PRIME_LITE
 
   @property
   def off(self) -> bool:
@@ -78,6 +85,9 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
             restarts=True, lock="RecordFrontLock"),
     Setting("RecordAudio", "record & upload mic audio",
             "Record microphone audio while driving.\nAudio is included in dashcam videos in comma connect.", restarts=True),
+  )),
+  ("Network", (
+    Setting("GsmMetered", "cellular metered", "Prevent large uploads over the cellular connection.", shown=lambda d: not d.full_prime),
   )),
 )
 
