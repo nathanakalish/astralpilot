@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from cryptography import x509
@@ -19,9 +20,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from openpilot.astralpilot.bridge import client, link
+from openpilot.astralpilot.bridge import client, link, requests, settings, software
 from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, parse_code
 from openpilot.astralpilot.bridge.link import HANDED_OVER, Link, hardware_id
+from openpilot.astralpilot.bridge.requests import Requests, do, this_device
+from openpilot.astralpilot.bridge.settings import ONLY_OFF
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
@@ -65,6 +68,12 @@ class SmallBridge(http.server.ThreadingHTTPServer):
     self.listed: dict[str, int] = {}
     self.syncs: list[dict] = []
     self.puts: list[str] = []
+    self.states: list[dict] = []
+    self.asked: list[dict] = []  # what somebody wants done; taken from the front
+    self.withdrawn = self.too_late = False  # when it is taken, when it is answered
+    self.take_takes = 0.0  # s
+    self.quiet_too_long = False  # hang up after a state, as after 90 s without another
+    self.results: list[dict] = []
     self.fail_with = 0  # answer everything with this
     self.refuse: dict[str, int] = {}  # these files get this status
     self.cut = -1  # close the connection after so many puts
@@ -83,6 +92,7 @@ class SmallBridge(http.server.ThreadingHTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.1"
+  waits = False  # this connection is the one for requests
 
   def answer(self, status: int, body: dict | None = None):
     data = json.dumps(body).encode() if body is not None else b""
@@ -116,6 +126,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
       have = [n for n in b.listed if n in b.kept]
       want = [{"name": n, "offset": len(b.parts.get(n, b""))} for n in b.listed if n not in b.kept][:0 if asked["metered"] else 100]
       return self.answer(200, {"have": have, "want": want})
+    if self.path == "/link/v1/state":
+      if status := b.refuse.get("state"):
+        return self.answer(status, {"type": "x", "title": "x", "status": status})
+      b.states.append(json.loads(body))
+      self.close_connection = b.quiet_too_long and not self.waits
+      return self.answer(204)
+    if self.path == "/link/v1/requests":
+      self.waits = True
+      time.sleep(0 if b.asked else 0.1)
+      return self.answer(200, {"id": "req_1"}) if b.asked else self.answer(204)
+    if self.path == "/link/v1/requests/req_1/take":
+      request = b.asked.pop(0)
+      time.sleep(b.take_takes)
+      return self.answer(410, {"type": "withdrawn", "title": "x", "status": 410}) if b.withdrawn else self.answer(200, request)
+    if self.path == "/link/v1/requests/req_1/result":
+      b.results.append(json.loads(body))
+      return self.answer(410, {"type": "withdrawn", "title": "x", "status": 410}) if b.too_late else self.answer(204)
     name = self.path.removeprefix("/link/v1/files/")
     b.puts.append(name)
     if status := b.refuse.get(name, b.refuse.get("*")):
@@ -134,11 +161,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
       b.kept[name] = data
     return self.answer(204)
 
-  do_POST = do_PUT = handle_call
+  do_GET = do_POST = do_PUT = handle_call
 
 
 class BridgeTest(OpenpilotTestCase):
   def setup_method(self):
+    self.prepare()
+
+  def prepare(self):
     tmp = tempfile.TemporaryDirectory()
     self.addCleanup(tmp.cleanup)
     self.root = Path(tmp.name) / "realdata"
@@ -180,6 +210,9 @@ class BridgeTest(OpenpilotTestCase):
     return data
 
   def link(self, paired: bool = True) -> Link:
+    patch = mock.patch.object(link, "Requests")  # has its own tests
+    patch.start()
+    self.addCleanup(patch.stop)
     if paired:
       self.params.put("BridgeLink", {"addresses": [self.bridge.address], "fingerprint": self.bridge.fingerprint, "token": self.bridge.token}, block=True)
     return Link(self.params, self.root, lambda: self.now)
@@ -231,6 +264,10 @@ class TestClient(BridgeTest):
     assert bridge.connection is not None
     bridge.connection.sock.close()
     assert bridge.sync([]) == ([], [])
+    self.bridge.quiet_too_long = True
+    bridge.tell({"a": 1})
+    bridge.tell({"a": 2})
+    assert self.bridge.states == [{"a": 1}, {"a": 2}]
 
   def test_trouble_in_the_bridge(self):
     self.bridge.fail_with = 500
@@ -564,3 +601,291 @@ class TestLink(BridgeTest):
     with open(Path(link.__file__).parent.parent / "params_keys.inc") as f:
       lines = [line for line in f if '"Bridge' in line and "Pid" not in line]
     assert len(lines) == 3 and all("DONT_LOG" in line for line in lines)
+
+
+class TestSettings(BridgeTest):
+  def device(self, controls_speed: bool = False) -> settings.Device:
+    return settings.Device(self.params, controls_speed)
+
+  def values(self, device: settings.Device) -> dict:
+    return {s["key"]: s["value"] for group in settings.describe(device) for s in group["settings"]}
+
+  def test_all_or_nothing(self):
+    device = self.device()
+    before = self.values(device)
+    assert before["ScreenTheme"] == "pleiades" and "LongitudinalPersonality" not in before
+    assert settings.change(device, {"ScreenTheme": "standard", "IsMetric": True}) is None
+    assert self.values(device) == {**before, "ScreenTheme": "standard", "IsMetric": True} and self.params.get("ScreenTheme") == 0
+    for wrong in ({"IsMetric": False, "DongleId": "x"}, {"IsMetric": False, "ScreenTheme": "neon"}, {"IsMetric": "yes"},
+                  {"IsMetric": False, "RoadViewColor": 1}, {"IsMetric": False, "LongitudinalPersonality": "relaxed"}):
+      assert settings.change(device, wrong) == "This device doesn't have that setting"
+      assert self.params.get_bool("IsMetric")
+
+  def test_only_while_the_car_is_off(self):
+    device = self.device()
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert settings.change(device, {"IsMetric": True, "RecordAudio": True}) == ONLY_OFF and not self.params.get_bool("IsMetric")
+    assert settings.change(device, {"IsMetric": True}) is None
+    locked = {s["key"] for group in settings.describe(device) for s in group["settings"] if s["locked"]}
+    assert locked == {"OpenpilotEnabledToggle", "RecordFront", "RecordAudio"}
+
+  def test_commas_locks(self):
+    self.params.put_bool("AlwaysOnDMLock", True, block=True)
+    assert settings.change(self.device(), {"AlwaysOnDM": False}) == settings.LOCKED
+
+  def test_a_car_whose_speed_openpilot_controls(self):
+    device = self.device(controls_speed=True)
+    assert self.values(device)["LongitudinalPersonality"] == "standard"
+    assert settings.change(device, {"LongitudinalPersonality": "relaxed"}) is None and self.params.get("LongitudinalPersonality") == 2
+    assert not this_device(self.params).controls_speed  # no car seen yet
+
+  def test_nothing_that_could_cut_it_off(self):
+    keys = {s.key for _, group in settings.GROUPS for s in group}
+    assert not [k for k in keys if any(word in k for word in ("Tailscale", "Bridge", "Ssh", "Adb", "Gsm", "Network", "Joystick", "Maneuver", "Do"))]
+
+
+class TestSoftware(BridgeTest):
+  def setup_method(self):
+    self.prepare()
+    self.device = settings.Device(self.params, False)
+    self.signals: list[str] = []
+    self.online = self.updater_runs = True
+    for patch in (mock.patch.object(software, "signal_updater", self.signal), mock.patch.object(software, "system_time_valid", lambda: self.online),
+                  mock.patch.object(software, "STARTS", 0.3)):
+      patch.start()
+      self.addCleanup(patch.stop)
+
+  def signal(self, signal: str) -> bool:
+    if signal != "0":
+      self.signals.append(signal)
+    return self.updater_runs
+
+  def test_an_update(self):
+    params = self.params
+    now = software.describe(self.device)
+    assert (now["version"], now["branch"], now["state"], now["branches"], now["update"], now["locked"]) == (software.VERSION, "dev", "idle", [], None, None)
+    assert software.follow(self.device, "check", {}) is None and self.signals == ["SIGUSR1"]
+    params.put("UpdaterState", "checking...", block=True)
+    now = software.describe(self.device)
+    assert (now["state"], now["progress"]) == ("busy", "Checking")
+    assert software.follow(self.device, "download", {}) == software.NOT_NOW
+
+    params.put("UpdaterState", "idle", block=True)
+    params.put_bool("UpdaterFetchAvailable", True, block=True)
+    assert software.describe(self.device)["state"] == "available"
+    assert software.follow(self.device, "install", {}) == "There is nothing to install"
+    assert software.follow(self.device, "download", {}) is None and self.signals[-1] == "SIGHUP"
+
+    params.put_bool("UpdaterFetchAvailable", False, block=True)
+    params.put_bool("UpdateAvailable", True, block=True)
+    params.put("UpdaterCurrentDescription", "0.1 / dev / 382620f / Dec 26", block=True)
+    params.put("UpdaterNewDescription", "0.2 / dev / 5df3948 / Dec 27", block=True)
+    params.put("UpdaterNewReleaseNotes", b"<h1>Astralpilot 0.2 (2026-12-27)</h1>\n<ul>\n<li>One &amp; two</li>\n<li>A <b>third</b></li>\n</ul>", block=True)
+    now = software.describe(self.device)
+    assert (now["version"], now["commit"], now["state"]) == ("0.1", "382620f", "ready")
+    assert now["update"] == {"version": "0.2", "branch": "dev", "commit": "5df3948", "notes": ["One & two", "A third"]}
+    assert software.follow(self.device, "install", {}) is None and not params.get_bool("DoReboot")  # that comes last
+    software.restart(self.device)
+    assert params.get_bool("DoReboot")
+
+  def test_the_plain_changelog(self):
+    self.params.put("UpdaterNewReleaseNotes", b"Astralpilot 0.2 (2026-12-27)\n========================\n* One\n* Two\n", block=True)
+    assert software.notes(self.params, "UpdaterNewReleaseNotes") == ["One", "Two"]
+
+  def test_another_branch(self):
+    self.params.put("UpdaterAvailableBranches", "dev,main", block=True)
+    assert software.follow(self.device, "choose_branch", {"target_branch": "evil"}) == "There is no such branch"
+    assert software.follow(self.device, "choose_branch", {}) == "There is no such branch" and self.signals == []
+    assert software.follow(self.device, "choose_branch", {"target_branch": "main"}) is None
+    assert self.params.get("UpdaterTargetBranch") == "main" and self.signals == ["SIGUSR1"]
+
+  def test_never_while_the_car_is_on(self):
+    self.params.put_bool("UpdateAvailable", True, block=True)
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert software.describe(self.device)["locked"] == ONLY_OFF
+    for step in ("check", "download", "install", "choose_branch"):
+      assert software.follow(self.device, step, {"target_branch": "dev"}) == ONLY_OFF
+    software.restart(self.device)  # started between the answer and the restart
+    assert not self.params.get_bool("DoReboot") and self.signals == []
+
+  def test_the_answer_says_what_the_updater_does(self):
+    def starts():
+      time.sleep(0.1)
+      self.params.put("UpdaterState", "checking...", block=True)
+
+    with mock.patch.object(software, "STARTS", 5.0):
+      updater = threading.Thread(target=starts)
+      updater.start()
+      assert software.follow(self.device, "check", {}) is None
+      assert software.describe(self.device)["state"] == "busy"
+      updater.join()
+
+  def test_an_updater_that_does_not_run(self):
+    self.updater_runs = False
+    self.params.put("UpdaterAvailableBranches", "dev,main", block=True)
+    assert software.follow(self.device, "check", {}) == software.NO_UPDATER
+    assert software.follow(self.device, "choose_branch", {"target_branch": "main"}) == software.NO_UPDATER and self.params.get("UpdaterTargetBranch") != "main"
+
+  def test_an_update_that_is_ready_while_there_is_a_newer_one(self):
+    for key in ("UpdateAvailable", "UpdaterFetchAvailable"):
+      self.params.put_bool(key, True, block=True)
+    assert software.describe(self.device)["state"] == "ready" and software.follow(self.device, "install", {}) is None
+    self.params.put("UpdateFailedCount", 1, block=True)  # the updater throws it away then
+    assert software.describe(self.device)["state"] == "failed" and software.follow(self.device, "install", {}) is not None
+
+  def test_an_updater_that_was_stopped_at_its_work(self):
+    self.params.put("UpdaterState", "downloading...", block=True)
+    assert software.describe(self.device)["state"] == "busy"
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert software.describe(self.device)["state"] == "idle"
+
+  def test_offline(self):
+    self.online = False
+    assert software.follow(self.device, "check", {}) == "This device needs to be online first"
+
+
+class TestRequests(BridgeTest):
+  def setup_method(self):
+    self.prepare()
+    for patch in (mock.patch.object(requests, "LOOK", 0.05), mock.patch.object(requests, "RETRY", (0.05,))):
+      patch.start()
+      self.addCleanup(patch.stop)
+
+  def start(self, token: str = "ap_token") -> Requests:
+    pairing = {"addresses": [self.bridge.address], "fingerprint": self.bridge.fingerprint, "token": token}
+    self.params.put("BridgeLink", pairing, block=True)
+    running = Requests(self.params, Pairing(**pairing), SOFTWARE)
+    running.start()
+    self.addCleanup(running.stop)
+    return running
+
+  def until(self, done) -> None:
+    end = time.monotonic() + 5
+    while not done():
+      assert time.monotonic() < end, "waited too long"
+      time.sleep(0.01)
+
+  def theme(self) -> str:
+    return next(s["value"] for group in self.bridge.states[-1]["settings"] for s in group["settings"] if s["key"] == "ScreenTheme")
+
+  def test_it_tells_what_changes_here(self):
+    self.start()
+    self.until(lambda: self.bridge.states)
+    assert self.theme() == "pleiades" and self.bridge.states[0]["software"]["branch"] == "dev"
+    time.sleep(0.2)
+    assert len(self.bridge.states) == 1  # nothing new, nothing to say
+    self.params.put("ScreenTheme", 0, block=True)
+    self.until(lambda: self.theme() == "standard")
+
+  def test_somebody_changes_a_setting(self):
+    self.start()
+    self.bridge.asked.append({"do": "change_settings", "values": {"ScreenTheme": "standard"}})
+    self.until(lambda: self.bridge.results)
+    assert self.bridge.results == [{"refused": None}] and self.params.get("ScreenTheme") == 0
+    assert self.theme() == "standard"  # it was told before the answer
+    self.bridge.asked.append({"do": "fly", "values": {}})
+    self.until(lambda: len(self.bridge.results) == 2)
+    assert "can't do that" in self.bridge.results[1]["refused"]
+
+  def test_a_request_nobody_waits_for_any_more(self):
+    self.bridge.withdrawn = True
+    self.bridge.asked.append({"do": "change_settings", "values": {"ScreenTheme": "standard"}})
+    self.start()
+    self.until(lambda: not self.bridge.asked)
+    time.sleep(0.2)
+    assert self.params.get("ScreenTheme") != 0 and self.bridge.results == []
+
+  def test_a_change_after_a_long_quiet_time(self):
+    # the bridge has hung up on the connection for telling by then
+    self.bridge.quiet_too_long = True
+    self.start()
+    self.until(lambda: self.bridge.states)
+    self.bridge.asked.append({"do": "change_settings", "values": {"ScreenTheme": "standard"}})
+    self.until(lambda: self.bridge.results)
+    assert self.bridge.results == [{"refused": None}] and self.theme() == "standard"
+    self.params.put("ScreenTheme", 1, block=True)
+    self.until(lambda: self.theme() == "pleiades")
+
+  def test_the_answer_comes_also_if_the_bridge_does_not_want_the_state(self):
+    self.bridge.refuse["state"] = 400
+    self.start()
+    self.bridge.asked.append({"do": "change_settings", "values": {"ScreenTheme": "standard"}})
+    self.until(lambda: self.bridge.results)
+    assert self.params.get("ScreenTheme") == 0
+
+  def test_a_reply_that_hangs_for_too_long(self):
+    self.bridge.take_takes = 0.5
+    with mock.patch.object(client, "SOON", 0.1):
+      self.start()
+      self.bridge.asked.append({"do": "change_settings", "values": {"ScreenTheme": "standard"}})
+      self.until(lambda: not self.bridge.asked)
+      time.sleep(0.8)
+    assert self.params.get("ScreenTheme") != 0 and self.bridge.results == []
+
+  def test_unpaired_on_the_screen(self):
+    # link.py may be in the middle of a file, or the bridge may keep it busy: this ends all the same
+    self.bridge.take_takes = 0.3
+    running = self.start()
+    self.bridge.asked.append({"do": "change_settings", "values": {"ScreenTheme": "standard"}})
+    self.until(lambda: not self.bridge.asked)
+    self.params.remove("BridgeLink")
+    for thread in running.threads:
+      thread.join(2)
+      assert not thread.is_alive()
+    assert self.params.get("ScreenTheme") != 0 and self.bridge.results == []
+
+  def test_no_restart_after_everybody_has_left(self):
+    self.params.put_bool("UpdateAvailable", True, block=True)
+    self.bridge.too_late = True
+    self.bridge.asked.append({"do": "install", "values": {}})
+    with mock.patch.object(software, "restart") as restart:
+      self.start()
+      self.until(lambda: self.bridge.results)
+      self.bridge.asked.append({"do": "fly", "values": {}})
+      self.until(lambda: len(self.bridge.results) == 2)
+    assert not restart.called
+
+  def test_install_restarts_after_the_answer(self):
+    order = []
+    self.params.put_bool("UpdateAvailable", True, block=True)
+    self.bridge.asked.append({"do": "install", "values": {}})
+    with mock.patch.object(software, "restart", lambda _: order.append(len(self.bridge.results))):
+      self.start()
+      self.until(lambda: order)
+    assert order == [1] and self.bridge.results == [{"refused": None}]
+
+  def test_trouble_and_back(self):
+    self.bridge.fail_with = 500
+    self.start()
+    time.sleep(0.2)
+    self.bridge.fail_with = 0
+    self.until(lambda: self.bridge.states)
+
+  def test_it_stops_at_once(self):
+    running = self.start()
+    self.until(lambda: self.bridge.states)
+    running.stop()
+    for thread in running.threads:
+      thread.join(2)
+      assert not thread.is_alive()
+
+  def test_removed_in_the_bridge(self):
+    self.bridge.token = "ap_another"
+    running = self.start()
+    for thread in running.threads:
+      thread.join(2)
+      assert not thread.is_alive()
+
+  def test_the_link_starts_and_ends_it(self):
+    link_ = self.link()
+    link_.step()
+    running: Any = link_.requests
+    assert running is not None and running.start.called
+    self.params.remove("BridgeLink")
+    link_.step()
+    assert running.stop.called and link_.requests is None
+
+  def test_what_is_asked_for_goes_to_the_right_place(self):
+    device = this_device(self.params)
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert do(device, "check", {}) == ONLY_OFF and do(device, "", {}) is not None

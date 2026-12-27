@@ -4,12 +4,14 @@ The code it shows for pairing has its addresses, the fingerprint of its certific
 that certificate is trusted, at whatever address; its name and dates don't matter, and this device's clock may be wrong.
 """
 import base64
+import contextlib
 import dataclasses
 import gzip
 import hashlib
 import http.client
 import json
 import re
+import socket
 import ssl
 from collections.abc import Callable, Iterable
 from typing import Self
@@ -17,6 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 
 CONNECT_TIMEOUT = 5  # s, for each address
 TIMEOUT = 30  # s without anything going in or out
+HOLD = 75  # s: the bridge lets us wait for a request for 55
+SOON = 5  # s: whoever asked for something waits 10 for us to take it, and then 10 for the answer
 PIECE = 1 << 20  # bytes: a broken connection costs no more than this, and also on a slow one it gets there within TIMEOUT
 LONGEST_ANSWER = 4 << 20  # bytes
 
@@ -84,6 +88,13 @@ class Bridge:
     self.addresses = list(pairing.addresses)
     self.connection: PinnedConnection | None = None
 
+  def interrupt(self) -> None:
+    """From another thread: ends a call that is waiting"""
+    connection = self.connection
+    if connection is not None and connection.sock is not None:
+      with contextlib.suppress(OSError):
+        connection.sock.shutdown(socket.SHUT_RDWR)
+
   def close(self) -> None:
     if self.connection is not None:
       self.connection.close()
@@ -105,11 +116,12 @@ class Bridge:
       return connection
     raise Unreachable(str(problem))
 
-  def call(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, dict]:
+  def call(self, method: str, path: str, body: bytes = b"", headers: dict[str, str] | None = None, timeout: float = TIMEOUT) -> tuple[int, dict]:
     reused = self.connection is not None
     connection = self._connected()
     try:
-      connection.request(method, f"/link/v1{path}", body, {"Authorization": f"Bearer {self.pairing.token}", **headers})
+      connection.sock.settimeout(timeout)
+      connection.request(method, f"/link/v1{path}", body, {"Authorization": f"Bearer {self.pairing.token}", **(headers or {})})
       response = connection.getresponse()
       data = response.read(LONGEST_ANSWER + 1)
       if len(data) > LONGEST_ANSWER:
@@ -120,8 +132,8 @@ class Bridge:
       answer = answer if isinstance(answer, dict) else {}
     except (OSError, http.client.HTTPException, ValueError) as e:
       self.close()
-      if reused and method == "POST":  # the bridge ends a connection nobody used for a while. Asking twice does no harm
-        return self.call(method, path, body, headers)
+      if reused and path in ("/sync", "/state"):  # the bridge ends a connection nobody used for a while. Saying these twice does no harm
+        return self.call(method, path, body, headers, timeout)
       raise Unreachable(str(e)) from e
     if response.status == 401:
       raise NotPaired(answer.get("title", ""))
@@ -151,6 +163,33 @@ class Bridge:
       return list(answer["have"]), [(w["name"], w["offset"]) for w in answer["want"]]
     except (KeyError, TypeError) as e:
       raise Unreachable("an answer that makes no sense") from e
+
+  # Requests, see requests.py
+
+  def tell(self, state: dict) -> None:
+    status, _ = self.call("PUT", "/state", json.dumps(state).encode(), {"Content-Type": "application/json"}, SOON)
+    if status != 204:
+      raise Unreachable(f"answered {status}")
+
+  def wait_for_request(self) -> str | None:
+    status, answer = self.call("GET", "/requests", timeout=HOLD)
+    if status not in (200, 204):
+      raise Unreachable(f"answered {status}")
+    name = answer.get("id")
+    return name if isinstance(name, str) and re.fullmatch(r"[\w-]{1,64}", name, re.ASCII) else None
+
+  def take(self, name: str) -> tuple[str, dict] | None:
+    """(what to do, values). None if nobody waits for it any more. If the reply hangs for longer than somebody waits, this raises, and nothing is done"""
+    status, answer = self.call("POST", f"/requests/{name}/take", timeout=SOON)
+    match answer:
+      case {"do": str(what), "values": dict(values)} if status == 200:
+        return what, values
+    return None
+
+  def answer(self, name: str, refused: str | None) -> bool:
+    """False if it comes too late: nobody waits for it any more"""
+    status, _ = self.call("POST", f"/requests/{name}/result", json.dumps({"refused": refused}).encode(), {"Content-Type": "application/json"}, SOON)
+    return status == 204
 
   def send(self, name: str, data: bytes, offset: int, keep_going: Callable[[], bool] = lambda: True) -> bool:
     """The file from offset on. True if the bridge has all of it now. If not, the next sync says what is missing"""

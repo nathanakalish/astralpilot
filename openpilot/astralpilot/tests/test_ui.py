@@ -13,6 +13,7 @@ from openpilot.common.test import OpenpilotTestCase
 
 os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
+from openpilot.astralpilot.bridge import settings as bridge_settings
 from openpilot.astralpilot.ui import bridge, theme
 from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
 from openpilot.astralpilot.ui.home import HomeLayout
@@ -23,7 +24,10 @@ from openpilot.astralpilot.ui.network import NetworkLayout
 from openpilot.astralpilot.ui.tailscale import get_state, summary
 from openpilot.astralpilot.ui.title import Title
 from openpilot.astralpilot.version import VERSION
+from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
+from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.mici.widgets import button
 from openpilot.selfdrive.ui.ui_state import UIStatus, device, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.spinner import Spinner
@@ -221,6 +225,26 @@ class TestScreens(OpenpilotTestCase):
       page._refresh()
       assert awake.call_args.args == (None,)
     self.draw(network)
+
+  def test_settings_over_the_bridge_are_the_ones_on_the_screen(self):
+    # the same words, options and params, so an update from comma can't leave ours behind
+    original = button.BigToggle.__init__
+
+    def noted(widget, text, *args, **kwargs):
+      original(widget, text, *args, **kwargs)
+      widgets.append((text, kwargs.get("description", ""), widget))
+
+    widgets: list = []
+    with mock.patch.object(button.BigToggle, "__init__", noted):
+      DrivingLayoutMici()
+      DeviceLayoutMici()
+      AstralpilotLayout()
+    seen = {title: (text, tuple(getattr(w, "_options", ())), getattr(w, "param", getattr(w, "_param", ""))) for title, text, w in widgets}
+    for _, group in bridge_settings.GROUPS:
+      for s in group:
+        text, options, param = seen[s.title]
+        assert (text, options) == (s.text, s.options), s.key
+        assert param in (s.key, ""), s.key  # "": the page writes it itself
 
   def test_our_settings_page_follows_changes_from_outside(self):
     page = AstralpilotLayout()

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from openpilot.astralpilot.bridge.client import Bridge, Full, NotPaired, Pairing, Unreachable, parse_code
+from openpilot.astralpilot.bridge.requests import Requests
 from openpilot.astralpilot.version import VERSION
 from openpilot.cereal import log
 from openpilot.common.hardware import HARDWARE
@@ -59,6 +60,7 @@ class Link:
   def __init__(self, params: Params, root: Path, clock: Callable[[], float] = time.monotonic):
     self.params, self.root, self.clock = params, root, clock
     self.bridge: Bridge | None = None
+    self.requests: Requests | None = None
     self.told: dict[str, int] | None = None  # the files the bridge knows we have, None if it has to hear all of them
     self.metered = Metering(clock)
     saved = params.get("BridgeState")
@@ -105,12 +107,16 @@ class Link:
     elif self.bridge is None or self.bridge.pairing != pairing:
       self.forget()
       self.bridge = Bridge(pairing, self.software())
+      self.requests = Requests(self.params, pairing, self.software())
+      self.requests.start()
     return self.bridge
 
   def forget(self) -> None:
     if self.bridge is not None:
       self.bridge.close()
-    self.bridge, self.told, self.failures = None, None, 0
+    if self.requests is not None:
+      self.requests.stop()
+    self.bridge, self.requests, self.told, self.failures = None, None, None, 0
 
   # Drives
 
