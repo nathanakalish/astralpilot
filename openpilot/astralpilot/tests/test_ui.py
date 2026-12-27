@@ -24,6 +24,7 @@ from openpilot.astralpilot.ui.network import NetworkLayout
 from openpilot.astralpilot.ui.tailscale import get_state, summary
 from openpilot.astralpilot.ui.title import Title
 from openpilot.astralpilot.version import VERSION
+from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
@@ -237,6 +238,7 @@ class TestScreens(OpenpilotTestCase):
     widgets: list = []
     with mock.patch.object(button.BigToggle, "__init__", noted):
       DrivingLayoutMici()
+      DeveloperLayoutMici()
       DeviceLayoutMici()
       AstralpilotLayout()
       NetworkLayout()

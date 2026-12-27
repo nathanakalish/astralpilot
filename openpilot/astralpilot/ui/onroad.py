@@ -6,8 +6,9 @@ from openpilot.astralpilot.ui.theme import ORANGE, get_theme, path_gradient, to_
 from openpilot.selfdrive.ui.mici.onroad import model_renderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import LANE_LINE_COLORS, _faded
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
-from openpilot.system.ui.lib.polygon import draw_polygon
+from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
 
+WHITE_PATH = Gradient(start=(0.0, 1.0), end=(0.0, 0.0), colors=[rl.Color(255, 255, 255, a) for a in (102, 89, 0)], stops=[0.0, 0.5, 1.0])
 HAZE = ((0.5, 0.45), (0.27, 1.0))  # the glow along a lane line: m to either side, share of its opacity
 
 
@@ -53,6 +54,10 @@ class ModelRenderer(model_renderer.ModelRenderer):
 
   def _draw_path(self):
     theme = get_theme()
+    if ui_state.steering_apart and not ui_state.sm['selfdriveState'].enabled and self._path.projected_points.size:
+      # its colors are for what openpilot does with the gas and brakes, which are the driver's
+      draw_polygon(self._rect, self._path.projected_points + self._draw_offset(), gradient=_faded(WHITE_PATH, self._visible))
+      return
     if theme is None or ui_state.has_longitudinal_control or not self._path.projected_points.size:
       super()._draw_path()
     else:

@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.astralpilot.ui.onroad import ModelRenderer
+from openpilot.astralpilot.ui.steering import SteeringTap
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
@@ -175,6 +176,7 @@ class AugmentedRoadView(CameraView):
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
 
+    self._steering_tap = SteeringTap()
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
@@ -214,9 +216,15 @@ class AugmentedRoadView(CameraView):
       self._offroad_label.set_font_size(46)
       self._offroad_sublabel.set_text("to use astralpilot")
 
+  def _handle_mouse_press(self, mouse_pos: MousePos):
+    super()._handle_mouse_press(mouse_pos)
+    self._steering_tap.press(mouse_pos, self._rect)
+
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    # Don't trigger click callback if bookmark was triggered
-    if not self._bookmark_icon.interacting():
+    # Don't trigger click callback if bookmark was triggered, or the steering was tapped. A finger that tapped has always moved a little, which is
+    # interacting with the bookmark, too
+    interacting = self._bookmark_icon.interacting()
+    if not self._steering_tap.release(mouse_pos) and not interacting:
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):

@@ -3,7 +3,8 @@
 Astralpilot is a driver assistance system for the comma four and the comma 3X. It is based on [openpilot](https://github.com/commaai/openpilot) 1.0 by comma.ai, and is
 not affiliated with or endorsed by comma.ai.
 
-It is young: for now it drives exactly as openpilot does, with a look of its own. [CHANGELOG.md](../CHANGELOG.md) says what each version brings.
+It drives as openpilot does, with a look of its own. One car has more: on the Subaru Impreza 2020-22 and Crosstrek 2020-23 it steers, follows and stops in a way made
+for that car, and can keep steering after you brake, if you switch that on. [CHANGELOG.md](../CHANGELOG.md) says what each version brings.
 
 > [!WARNING]
 > This is a driver assistance system, not a self-driving car. You have to pay attention at all times and be ready to take over. You are responsible for following
@@ -16,7 +17,16 @@ It is young: for now it drives exactly as openpilot does, with a look of its own
 
 ## Safety
 
-openpilot's safety model, driver monitoring and tests are part of Astralpilot as they are. See openpilot's [SAFETY.md](../docs/SAFETY.md).
+openpilot's safety model, driver monitoring and tests are part of Astralpilot. See openpilot's [SAFETY.md](../docs/SAFETY.md).
+
+For the one car above there is more in the safety code, in our [opendbc](https://github.com/nathanakalish/opendbc) and [panda](https://github.com/nathanakalish/panda):
+
+- Astralpilot can control gas and brakes, which openpilot offers for other cars. The limits depend on speed, and stand for 2 m/s² and -3.5 m/s². As in openpilot this
+  is alpha, off until you switch it on, and switches the car's own emergency braking off.
+- With the setting "steering without cruise", also off until you switch it on, the brake pedal ends gas and brakes but not the steering. The car's main switch ends both.
+  The limits on steering stay the same, you can always steer against it, and driver monitoring runs as it does with cruise on.
+
+All of openpilot's safety tests are still there and pass, along with new ones for this. For every other car the safety code behaves as openpilot's.
 
 ## User data
 

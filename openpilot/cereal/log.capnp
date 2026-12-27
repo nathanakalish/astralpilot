@@ -2665,9 +2665,9 @@ struct Event {
     customReserved8 @115 :Custom.CustomReserved8;
     customReserved9 @116 :Custom.CustomReserved9;
     customReserved10 @136 :Custom.CustomReserved10;
-    customReserved11 @137 :Custom.CustomReserved11;
-    customReserved12 @138 :Custom.CustomReserved12;
-    customReserved13 @139 :Custom.CustomReserved13;
+    astralpilotState @137 :Custom.AstralpilotState;
+    astralpilotPandaState @138 :Custom.AstralpilotPandaState;
+    astralpilotCommand @139 :Custom.AstralpilotCommand;
     customReserved14 @140 :Custom.CustomReserved14;
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;

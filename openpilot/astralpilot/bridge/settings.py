@@ -9,6 +9,7 @@ from openpilot.common.params import Params
 
 ONLY_OFF = "Only while the car is off"
 LOCKED = "Locked on this device"
+ONLY_HERE = "Only on the device itself, under Developer: it explains there what changes"
 PRIME_LITE = 2  # of prime_state.PrimeType, which would load a lot: the only plan without a SIM
 
 
@@ -17,6 +18,8 @@ class Device:
   """What decides whether a setting is there, and can be changed"""
   params: Params
   controls_speed: bool  # openpilot does, on this car
+  could_control_speed: bool = False  # with comma's switch for it
+  own_driving: bool = False  # a car openpilot/astralpilot/driving is made for
 
   @property
   def full_prime(self) -> bool:
@@ -36,7 +39,9 @@ class Setting:
   text: str
   options: tuple[str, ...] = ()  # none: a switch. Otherwise the param has the number of one
   restarts: bool = False  # openpilot's driving processes. On the screen that is possible while it isn't engaged, from afar only while the car is off
+  only_off: bool = False  # the same without a restart: nobody else changes how the car drives under the driver
   lock: str = ""  # a param that forbids a change
+  only_here: bool = False  # shown, but not changed from afar
   shown: Callable[[Device], bool] = lambda _: True
 
   def value(self, params: Params) -> bool | str:
@@ -46,9 +51,11 @@ class Setting:
     return self.options[number if isinstance(number, int) and 0 <= number < len(self.options) else -1]
 
   def locked(self, device: Device) -> str | None:
+    if self.only_here:
+      return ONLY_HERE
     if self.lock and device.params.get_bool(self.lock):
       return LOCKED
-    return ONLY_OFF if self.restarts and not device.off else None
+    return ONLY_OFF if (self.restarts or self.only_off) and not device.off else None
 
   def fits(self, value: object) -> bool:
     return value in self.options if self.options else isinstance(value, bool)
@@ -66,6 +73,14 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
             "Standard is recommended.\nAggressive follows closer, with firmer gas and braking.\n" +
             "Relaxed follows at the same distance as Standard, with gentler acceleration.\nUse the steering wheel distance button on supported cars.",
             options=("aggressive", "standard", "relaxed"), shown=lambda d: d.controls_speed),
+    Setting("AlphaLongitudinalEnabled", "alpha longitudinal",
+            "Use alpha Astralpilot longitudinal control instead of stock ACC. This may disable Automatic Emergency Braking (AEB).", only_here=True,
+            shown=lambda d: d.could_control_speed),
+    Setting("SteeringWithoutCruise", "steering without cruise",
+            "Keep steering after you brake. The main switch turns it on and off.\n" +
+            "Tap the wheel on the comma to switch only the steering, also with cruise on.", only_off=True, shown=lambda d: d.own_driving),
+    Setting("BlinkerPausesSteering", "pause steering with the blinker", "Let go of the wheel while one blinker is on under 25 mph (40 km/h).",
+            only_off=True, shown=lambda d: d.own_driving),
     Setting("AlwaysOnDM", "always-on driver monitor", "Monitor the driver even when Astralpilot is not engaged.", lock="AlwaysOnDMLock"),
     Setting("IsLdwEnabled", "lane departure warnings",
             "Warn when you drift across a detected lane line.\nOnly above 31 mph (50 km/h), with no turn signal."),

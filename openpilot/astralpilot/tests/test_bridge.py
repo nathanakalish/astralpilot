@@ -28,6 +28,7 @@ from openpilot.astralpilot.bridge.link import HANDED_OVER, Link, hardware_id
 from openpilot.astralpilot.bridge.requests import Requests, do, this_device
 from openpilot.astralpilot.bridge.settings import ONLY_OFF
 from openpilot.cereal import log
+from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState, PrimeType
@@ -618,8 +619,8 @@ class TestLink(BridgeTest):
 
 
 class TestSettings(BridgeTest):
-  def device(self, controls_speed: bool = False) -> settings.Device:
-    return settings.Device(self.params, controls_speed)
+  def device(self, controls_speed: bool = False, **kw) -> settings.Device:
+    return settings.Device(self.params, controls_speed, **kw)
 
   def values(self, device: settings.Device) -> dict:
     return {s["key"]: s["value"] for group in settings.describe(device) for s in group["settings"]}
@@ -652,6 +653,37 @@ class TestSettings(BridgeTest):
     assert self.values(device)["LongitudinalPersonality"] == "standard"
     assert settings.change(device, {"LongitudinalPersonality": "relaxed"}) is None and self.params.get("LongitudinalPersonality") == 2
     assert not this_device(self.params).controls_speed  # no car seen yet
+
+  def test_the_steerings_settings(self):
+    names = {"SteeringWithoutCruise", "BlinkerPausesSteering"}
+    assert not names & set(self.values(self.device(controls_speed=True)))
+    device = self.device(own_driving=True)
+    assert names <= set(self.values(device)) and self.values(device)["SteeringWithoutCruise"] is False
+    self.params.put_bool("IsOffroad", False, block=True)
+    for change in ({"BlinkerPausesSteering": False}, {"SteeringWithoutCruise": True}):
+      assert settings.change(device, change) == ONLY_OFF, "nobody changes how the car steers under the driver"
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert settings.change(device, {"SteeringWithoutCruise": True, "BlinkerPausesSteering": False}) is None
+    assert self.params.get_bool("SteeringWithoutCruise") and not self.params.get_bool("BlinkerPausesSteering")
+
+  def test_who_brakes_is_decided_on_the_device(self):
+    assert "AlphaLongitudinalEnabled" not in self.values(self.device())
+    device = self.device(could_control_speed=True)
+    assert self.values(device)["AlphaLongitudinalEnabled"] is False
+    for value in (True, False):
+      assert settings.change(device, {"AlphaLongitudinalEnabled": value}) == settings.ONLY_HERE
+    assert not self.params.get_bool("AlphaLongitudinalEnabled")
+
+  def test_which_car(self):
+    for fingerprint, alpha, own in (("SUBARU_IMPREZA_2020", True, True), ("SUBARU_OUTBACK", False, False), ("TOYOTA_RAV4_TSS2", False, False)):
+      CP = car.CarParams.new_message(carFingerprint=fingerprint, alphaLongitudinalAvailable=alpha, openpilotLongitudinalControl=alpha)
+      self.params.put("CarParamsPersistent", CP.to_bytes(), block=True)
+      device = this_device(self.params)
+      assert (device.controls_speed, device.could_control_speed, device.own_driving) == (False, alpha, own)
+    self.params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+    CP = car.CarParams.new_message(carFingerprint="SUBARU_IMPREZA_2020", alphaLongitudinalAvailable=True)
+    self.params.put("CarParamsPersistent", CP.to_bytes(), block=True)
+    assert this_device(self.params).controls_speed
 
   def test_cellular_metered_is_there_when_the_screen_has_it(self):
     # it decides whether drives are sent over cellular

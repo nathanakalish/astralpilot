@@ -43,13 +43,28 @@ struct CustomReserved9 @0xa1680744031fdb2d {
 struct CustomReserved10 @0xcb9fd56c7057593a {
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
+struct AstralpilotState @0xc2243c65e0340384 {
+  # from selfdrived, only for the cars openpilot/astralpilot/driving is made for
+  steering @0 :Bool;  # openpilot steers
+  steeringAlone @1 :Bool;  # with cruise off
+  steeringWanted @2 :Bool;  # the driver has it switched on
+  steeringWaiting @3 :Waiting;  # switched on, but not now
+  steeringSeparate @4 :Bool;  # it can be switched apart from cruise
+
+  enum Waiting {
+    no @0;
+    blinker @1;
+    car @2;  # a door, the lever, ...
+  }
 }
 
-struct CustomReserved12 @0x9ccdc8676701b412 {
+struct AstralpilotPandaState @0x9ccdc8676701b412 {
+  steeringAloneAllowed @0 :Bool;  # the panda takes steering with cruise off right now
 }
 
-struct CustomReserved13 @0xcd96dafb67a082d0 {
+struct AstralpilotCommand @0xcd96dafb67a082d0 {
+  # from the screen
+  toggleSteering @0 :Bool;
 }
 
 struct CustomReserved14 @0xb057204d7deadf3f {

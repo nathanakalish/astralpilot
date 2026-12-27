@@ -218,6 +218,10 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
   }
 
   pm->send("pandaStates", msg);
+
+  MessageBuilder steering_msg;
+  steering_msg.initEvent().initAstralpilotPandaState().setSteeringAloneAllowed((health.flags_pkt & HEALTH_FLAG_STEERING_ALONE_ALLOWED) != 0U);
+  pm->send("astralpilotPandaState", steering_msg);
   return ignition_local;
 }
 
@@ -244,14 +248,14 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool is_onroad, bool spoofing_started) {
+void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool steering, bool is_onroad, bool spoofing_started) {
   auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started);
   if (!ignition_opt) {
     LOGE("Failed to get ignition_opt");
     return;
   }
 
-  panda->send_heartbeat(engaged);
+  panda->send_heartbeat(engaged, steering);
 }
 
 void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, bool is_onroad) {
@@ -344,10 +348,11 @@ void pandad_run(Panda *panda) {
   std::thread send_thread(can_send_thread, panda, fake_send);
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState"});
-  PubMaster pm({"can", "pandaStates", "peripheralState"});
+  SubMaster sm({"selfdriveState", "deviceState", "astralpilotState"});
+  PubMaster pm({"can", "pandaStates", "peripheralState", "astralpilotPandaState"});
   PandaSafety panda_safety(panda);
   bool engaged = false;
+  bool steering_alone = false;
   bool is_onroad = false;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
@@ -363,10 +368,12 @@ void pandad_run(Panda *panda) {
     if (rk.frame() % 10 == 0) {
       sm.update(0);
       engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
+      bool steering = sm.allAliveAndValid({"astralpilotState"}) && sm["astralpilotState"].getAstralpilotState().getSteeringWanted();
+      steering_alone = sm.allAliveAndValid({"astralpilotState"}) && sm["astralpilotState"].getAstralpilotState().getSteeringAlone();
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
       }
-      process_panda_state(panda, &pm, engaged, is_onroad, spoofing_started);
+      process_panda_state(panda, &pm, engaged, steering, is_onroad, spoofing_started);
       panda_safety.configureSafetyMode(is_onroad);
     }
 
@@ -389,8 +396,8 @@ void pandad_run(Panda *panda) {
     rk.keepTime();
   }
 
-  // Close relay on exit to prevent a fault
-  if (is_onroad && !engaged) {
+  // Close relay on exit to prevent a fault. While engaged, or steering alone, the panda sounds the alarm once the heartbeat is missing
+  if (is_onroad && !engaged && !steering_alone) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 

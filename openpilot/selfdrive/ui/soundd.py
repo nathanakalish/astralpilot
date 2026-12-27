@@ -4,6 +4,7 @@ import time
 import wave
 
 
+from openpilot.astralpilot.driving import is_engaged, selfdrive_timeout
 from openpilot.cereal import log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -66,8 +67,9 @@ critical_max_sounds = {
 def check_selfdrive_timeout_alert(sm):
   ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
 
-  if ss_missing > SELFDRIVE_STATE_TIMEOUT:
-    if sm['selfdriveState'].enabled and (ss_missing - SELFDRIVE_STATE_TIMEOUT) < 10:
+  timeout = selfdrive_timeout(sm, SELFDRIVE_STATE_TIMEOUT)
+  if ss_missing > timeout:
+    if is_engaged(sm) and (ss_missing - timeout) < 10:
       return True
 
   return False
@@ -183,7 +185,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'astralpilotState'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)

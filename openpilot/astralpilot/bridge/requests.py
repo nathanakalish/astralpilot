@@ -12,6 +12,7 @@ from openpilot.astralpilot.bridge import settings, software
 from openpilot.astralpilot.bridge.client import Bridge, NotPaired, Pairing, Unreachable
 from openpilot.astralpilot.bridge.network import Network
 from openpilot.astralpilot.bridge.settings import Device
+from openpilot.astralpilot.driving import is_ours
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -22,11 +23,11 @@ BREATHER = 0.2  # s after each wait, so a bridge in trouble can't keep this busy
 
 
 def this_device(params: Params) -> Device:
-  controls_speed = False
-  if (data := params.get("CarParamsPersistent")) is not None:
-    CP = messaging.log_from_bytes(data, car.CarParams)
-    controls_speed = params.get_bool("AlphaLongitudinalEnabled") if CP.alphaLongitudinalAvailable else CP.openpilotLongitudinalControl
-  return Device(params, controls_speed)
+  if (data := params.get("CarParamsPersistent")) is None:
+    return Device(params, False)
+  CP = messaging.log_from_bytes(data, car.CarParams)
+  controls_speed = params.get_bool("AlphaLongitudinalEnabled") if CP.alphaLongitudinalAvailable else CP.openpilotLongitudinalControl
+  return Device(params, controls_speed, CP.alphaLongitudinalAvailable, is_ours(CP))
 
 
 def state(device: Device, network: Network) -> dict:

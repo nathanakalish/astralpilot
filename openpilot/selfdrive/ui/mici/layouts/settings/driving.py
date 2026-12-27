@@ -1,4 +1,5 @@
 from openpilot.cereal import log
+from openpilot.astralpilot.ui.steering import steering_settings
 
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
@@ -29,9 +30,11 @@ class DrivingLayoutMici(NavScroller):
                                        description="Enable to use Astralpilot driver assistance.\n" +
                                                    "Disable to use your car's stock driver assistance.")
 
+    own_settings = steering_settings()
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
+      *own_settings.values(),
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -42,6 +45,7 @@ class DrivingLayoutMici(NavScroller):
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
+      *own_settings.items(),
     )
 
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)

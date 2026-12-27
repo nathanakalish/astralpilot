@@ -3,6 +3,7 @@ import time
 import threading
 from collections.abc import Callable
 from enum import Enum
+from openpilot.astralpilot.driving import is_engaged, is_partly_engaged
 from openpilot.astralpilot.ui.state import state as own_state
 from openpilot.cereal import messaging, log
 from opendbc.car.structs import car
@@ -78,6 +79,7 @@ class UIState:
         "vehicleParameters",
         "testJoystick",
         "rawAudioData",
+        "astralpilotState",
       ]
     )
 
@@ -137,7 +139,12 @@ class UIState:
 
   @property
   def engaged(self) -> bool:
-    return self.started and self.sm["selfdriveState"].enabled
+    return self.started and is_engaged(self.sm)
+
+  @property
+  def steering_apart(self) -> bool:
+    """This car has a state of its own for the steering, next to cruise's"""
+    return self.started and self.received_since_started("astralpilotState")
 
   def is_onroad(self) -> bool:
     return self.started
@@ -203,6 +210,8 @@ class UIState:
       state = ss.state
 
       if state in (log.SelfdriveState.OpenpilotState.preEnabled, log.SelfdriveState.OpenpilotState.overriding):
+        self.status = UIStatus.OVERRIDE
+      elif self.steering_apart and is_partly_engaged(self.sm):
         self.status = UIStatus.OVERRIDE
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
