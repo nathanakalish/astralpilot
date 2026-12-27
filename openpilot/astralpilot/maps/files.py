@@ -97,6 +97,14 @@ class Files:
         out.append(name)
     return out
 
+  def version(self, name: str) -> tuple[int, int] | None:
+    """Changes with the file, None without one. The number alone may be that of a file that was just deleted"""
+    try:
+      stat = self.path(name).stat()
+    except OSError:
+      return None
+    return stat.st_ino, stat.st_mtime_ns
+
   def load(self, name: str) -> Square | None:
     try:
       data = self.path(name).read_bytes()
@@ -107,7 +115,7 @@ class Files:
         if hashlib.sha256(data).hexdigest() != self._mark(name).read_text().strip():
           self.remove(name)
         raise
-      os.utime(self.path(name))  # the last time it was used
+      os.utime(self.path(name), ns=(time.time_ns(), self.path(name).stat().st_mtime_ns))  # used now, still the same version
       return square
     except (OSError, ValueError) as e:
       cloudlog.error(f"maps: {name}: {type(e).__name__} {e}")
@@ -166,6 +174,6 @@ class Files:
     return False
 
   def make_room(self) -> None:
-    files = sorted(self.folder.glob("*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(self.folder.glob("*.npz"), key=lambda p: p.stat().st_atime, reverse=True)
     for path in files[MOST:]:
       self.remove(path.stem)

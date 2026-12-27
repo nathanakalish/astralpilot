@@ -338,7 +338,7 @@ class TestFiles(OpenpilotTestCase):
     self.server.publish(names, self.SECOND)
     for i, name in enumerate(names):
       self.files.step(31.0, -119.0 + 2 * i, metered=False)
-      os.utime(self.files.path(name), (i, i))
+      os.utime(self.files.path(name), (i, 1000 - i))  # used, and made
     assert sorted(p.stem for p in self.folder.glob("*.npz")) == sorted(names[-MOST:]) and len(list(self.folder.glob("*.sha256"))) == MOST
 
   def test_what_is_in_use_stays(self):
@@ -346,7 +346,10 @@ class TestFiles(OpenpilotTestCase):
     path = self.files.path("N40W102")
     path.write_bytes(make(([(0, 0), (500, 0)], (35, 30), PRIMARY)).save())
     os.utime(path, (1, 1))
-    assert self.files.load("N40W102") is not None and path.stat().st_mtime > 1000
+    before = self.files.version("N40W102")
+    with mock.patch.object(files_py.os, "utime", wraps=os.utime) as utime:  # reading alone doesn't count on every disk
+      assert self.files.load("N40W102") is not None and utime.called
+    assert path.stat().st_atime > 1000 and self.files.version("N40W102") == before is not None
 
   def test_only_names_of_squares_reach_the_disk(self):
     index = json.loads(self.server.files["maps/index.json"])
@@ -377,7 +380,6 @@ class TestDaemon(OpenpilotTestCase):
   def put_map(self, limit: int) -> None:
     south, west = corner(LAT, LON)
     path = self.folder / f"{name_of(south, west)}.npz"
-    path.unlink(missing_ok=True)
     path.write_bytes(make(([(0, 0), (5000, 0)], (limit, limit), PRIMARY)).save())
 
   def drive(self, north: float, east: float = 2.0, fix: bool = True, speed: float = 15.0, accuracy: float = 1.0):
@@ -400,7 +402,7 @@ class TestDaemon(OpenpilotTestCase):
     for i in range(1, 40):
       m = self.drive(6.0 * i)
     assert str(m.state) == "road" and abs(m.speedLimit - 35 * CV.MPH_TO_MS) < 1e-3, "it looks for the file again after a while"
-    self.put_map(45)  # a newer file
+    self.put_map(45)  # a newer file, with the number of the last one, as it happens on some disks
     for i in range(40, 80):
       m = self.drive(6.0 * i)
     assert abs(m.speedLimit - 45 * CV.MPH_TO_MS) < 1e-3

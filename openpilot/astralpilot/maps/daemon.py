@@ -36,7 +36,7 @@ class Daemon:
     self.pm = messaging.PubMaster(["astralpilotMap"])
     self.place = self.last_place()  # where to have maps for
     self.last_step = -STEP
-    self.opened: tuple[str, int] | None = None  # which file is loaded, and from when it is
+    self.opened: tuple[str, tuple[int, int] | None] | None = None  # which file is loaded, and its version
 
   def last_place(self) -> tuple[float, float] | None:
     """Of the last drive, so that a new map is there before the next one"""
@@ -53,12 +53,9 @@ class Daemon:
     """Has the right file loaded, if there is one. It may come, or be replaced, at any time"""
     square = self.matcher.square
     name = name_of(square.south, square.west) if square is not None and square.has(lat, lon, more=0.01) else name_of(*corner(lat, lon))
-    try:
-      which = (name, self.files.path(name).stat().st_ino)
-    except OSError:  # not there
-      which = (name, 0)
+    which = (name, self.files.version(name))
     if which != self.opened:
-      self.matcher.use(self.files.load(name) if which[1] else None)
+      self.matcher.use(self.files.load(name) if which[1] is not None else None)
       self.opened = which
 
   def step(self) -> None:
