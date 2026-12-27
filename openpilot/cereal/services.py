@@ -34,6 +34,7 @@ _services: dict[str, tuple] = {
   "astralpilotState": (True, 100., 10),
   "astralpilotPandaState": (True, 10., 1),
   "astralpilotCommand": (True, 0., 1),
+  "astralpilotMap": (True, 2., 1),
   "pandaStates": (True, 10., 1),
   "peripheralState": (True, 2., 1),
   "radarState": (True, 20., 5),

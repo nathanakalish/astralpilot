@@ -2,6 +2,8 @@
 import numpy as np
 import raylib_nb as rl
 
+from openpilot.astralpilot.ui.path_colors import RED, PathColors, heights_on_screen
+from openpilot.astralpilot.ui.state import state
 from openpilot.astralpilot.ui.theme import ORANGE, get_theme, path_gradient, to_warning
 from openpilot.selfdrive.ui.mici.onroad import model_renderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import LANE_LINE_COLORS, _faded
@@ -16,6 +18,7 @@ class ModelRenderer(model_renderer.ModelRenderer):
   def __init__(self):
     super().__init__()
     self._haze: list[tuple[int, float, np.ndarray]] = []
+    self._path_colors = PathColors()
 
   def _update_model(self, lead, path_x_array):
     super()._update_model(lead, path_x_array)
@@ -28,6 +31,29 @@ class ModelRenderer(model_renderer.ModelRenderer):
       if len(pts) and half_width > 0.01:
         middle, side = (pts + pts[::-1]) / 2, (pts - pts[::-1]) / 2
         self._haze += [(i, share, middle + side * (width / half_width)) for width, share in HAZE]
+
+  @property
+  def _own_path_colors(self) -> bool:
+    return state.path_colors and ui_state.has_longitudinal_control
+
+  def _update_raw_points(self, model):
+    super()._update_raw_points(model)
+    self._path_colors.update(model, ui_state.sm['longitudinalPlan'].aTarget, ui_state.sm['carState'].vEgo, ui_state.sm['carControl'].longActive)
+
+  def _update_path_gradient(self):
+    if not self._own_path_colors:
+      super()._update_path_gradient()
+      return
+    places, heights = heights_on_screen(self._path_colors.places(), self._path.raw_points, self._car_space_transform, self._path_offset_z, self._rect.height)
+    # one of them alone draws as comma's does without a plan
+    self._path_gradient = self._path_colors.gradient(places, heights, get_theme()) if len(places) else Gradient((0.0, 1.0), (0.0, 0.0), [], [])
+
+  def _draw_lead_indicator(self):
+    super()._draw_lead_indicator()
+    red = self._path_colors.red_stop if self._own_path_colors else 0.0
+    if red > 0.01:
+      stop = self._stop_point
+      draw_polygon(self._rect, stop.bar + self._draw_offset(), rl.Color(*RED, int(255 * stop.fade_filter.x * red)))
 
   def _get_ll_color(self, prob: float, adjacent: bool, left: bool):
     if not np.isfinite(prob):

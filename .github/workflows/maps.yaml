@@ -1,0 +1,71 @@
+# The maps for the speed limit sign (openpilot/astralpilot/maps), made from OpenStreetMap once a month.
+# Each run makes a release of its own. The list in the release "maps" says which one devices take, and only changes when all files of the new one are there.
+name: maps
+
+on:
+  schedule:
+    - cron: "17 9 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maps
+
+env:
+  STATES: >-
+    alabama alaska arizona arkansas california colorado connecticut delaware district-of-columbia florida georgia hawaii idaho illinois indiana iowa kansas
+    kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new-hampshire new-jersey new-mexico new-york
+    north-carolina north-dakota ohio oklahoma oregon pennsylvania puerto-rico rhode-island south-carolina south-dakota tennessee texas utah vermont virginia
+    washington west-virginia wisconsin wyoming
+
+jobs:
+  build:
+    if: github.repository == 'nathanakalish/astralpilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - run: pipx install uv
+    - name: Build
+      run: |
+        PYTHONPATH=. uv run --script openpilot/astralpilot/maps/build.py out \
+          $(printf 'https://download.geofabrik.de/north-america/us/%s-latest.osm.pbf ' $STATES)
+    - uses: actions/upload-artifact@v7
+      with:
+        name: maps
+        path: out
+        retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NOTES: "Downloaded by Astralpilot when the speed limit sign is switched on. © OpenStreetMap contributors, under the Open Database License: openstreetmap.org/copyright"
+    steps:
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: maps
+        path: out
+    - name: Publish
+      run: |
+        # GitHub refuses many uploads in a row at times, and to replace a file means to delete it first
+        upload() { for _ in 1 2 3 4 5; do gh release upload "$@" --clobber && return; sleep 60; done; return 1; }
+        export -f upload
+        release=$(jq -er .release out/index.json)
+        gh release create "$release" --draft --prerelease --title "Maps for the speed limit sign, ${release#maps-}" --notes "$NOTES"
+        find out -name '*.npz' -print0 | xargs -0 -n 20 bash -c 'upload "$@" || exit 255' _ "$release"
+        gh release edit "$release" --draft=false
+        gh release view maps > /dev/null 2>&1 || gh release create maps --prerelease --title "Maps for the speed limit sign: the list" --notes "$NOTES"
+        upload maps out/index.json
+    - name: Delete all but the last two
+      run: |
+        gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^maps-' | sort -r | tail -n +3 |
+          xargs -r -n 1 gh release delete --yes --cleanup-tag

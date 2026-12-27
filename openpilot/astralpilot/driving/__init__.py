@@ -6,6 +6,7 @@ other car the answer is comma's own. tests/test_other_cars.py holds them to it. 
   planner.py       follows, stops and pulls away. The list of its helpers is at the top of the file
   longcontrol.py   from the planner's request to the acceleration asked of the car
   lane_change.py   one lane change per signal
+  lane_center.py   keeps the car in the middle of its lane
   turn_limit.py    tells the driver when a turn is too tight for the power steering
   steering.py      steering that stays on without cruise, and that can be switched off with it
 """
@@ -42,6 +43,14 @@ def desire_helper(CP):
   else:
     from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
   return DesireHelper()
+
+
+def lane_centering(CP):
+  """None for other cars: where they are in the lane is up to the model"""
+  if not is_ours(CP):
+    return None
+  from openpilot.astralpilot.driving.lane_center import LaneCenter
+  return LaneCenter()
 
 
 def set_safety_param(CP, params: Params) -> None:

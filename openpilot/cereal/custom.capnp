@@ -50,6 +50,7 @@ struct AstralpilotState @0xc2243c65e0340384 {
   steeringWanted @2 :Bool;  # the driver has it switched on
   steeringWaiting @3 :Waiting;  # switched on, but not now
   steeringSeparate @4 :Bool;  # it can be switched apart from cruise
+  laneCentering @5 :Bool;  # the driver wants the car in the middle of its lane
 
   enum Waiting {
     no @0;
@@ -67,7 +68,17 @@ struct AstralpilotCommand @0xcd96dafb67a082d0 {
   toggleSteering @0 :Bool;
 }
 
-struct CustomReserved14 @0xb057204d7deadf3f {
+struct AstralpilotMap @0xb057204d7deadf3f {
+  # about the road the car is on, while somebody wants to see its speed limit
+  state @0 :State;
+  speedLimit @1 :Float32;  # m/s, 0: not known
+
+  enum State {
+    road @0;
+    noRoad @1;  # none of the map's roads
+    noMap @2;  # no map of this area on the device
+    noPosition @3;
+  }
 }
 
 struct CustomReserved15 @0xbd443b539493bc68 {

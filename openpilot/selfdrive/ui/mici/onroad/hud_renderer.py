@@ -2,6 +2,7 @@ import math
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass
+from openpilot.astralpilot.ui.speed_limit import SpeedLimitSign
 from openpilot.astralpilot.ui.steering import SteeringFade
 from openpilot.astralpilot.ui.theme import draw_wheel_glow, engaged_color
 from openpilot.common.constants import CV
@@ -118,6 +119,7 @@ class HudRenderer(Widget):
     self._chestnut_icon: rl.Texture | None = None
     self._status = StatusFade(0.1)
     self._steering = SteeringFade()
+    self._speed_limit_sign = SpeedLimitSign()
     self._wheel_critical_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
     self._wheel_angle_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
 
@@ -186,6 +188,8 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_model_source(rect)
+    # the personality's name reaches under it, and is only drawn (and faded out) with a set speed
+    self._speed_limit_sign.render(rect, self._can_draw_top_icons and not (self.is_cruise_set and self._personality_alpha_filter.x >= 1e-2))
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""

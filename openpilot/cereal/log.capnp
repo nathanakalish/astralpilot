@@ -2668,7 +2668,7 @@ struct Event {
     astralpilotState @137 :Custom.AstralpilotState;
     astralpilotPandaState @138 :Custom.AstralpilotPandaState;
     astralpilotCommand @139 :Custom.AstralpilotCommand;
-    customReserved14 @140 :Custom.CustomReserved14;
+    astralpilotMap @140 :Custom.AstralpilotMap;
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;
     customReserved17 @143 :Custom.CustomReserved17;

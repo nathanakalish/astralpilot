@@ -11,7 +11,7 @@ from opendbc.car.structs import car
 from opendbc.car.subaru.values import CAR as SUBARU, SubaruSafetyFlags
 from opendbc.car.values import PLATFORMS
 from openpilot.astralpilot import driving
-from openpilot.astralpilot.driving import lane_change, longcontrol, planner
+from openpilot.astralpilot.driving import lane_center, lane_change, longcontrol, planner
 from openpilot.astralpilot.driving.selfdrive import CommasSelfdrive, Selfdrive, selfdrive
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
@@ -39,7 +39,7 @@ class TestOtherCars(OpenpilotTestCase):
       assert not driving.is_ours(CP)
       assert type(driving.long_control(CP)) is commas_long.LongControl
       assert type(driving.desire_helper(CP)) is commas_desire.DesireHelper
-      assert type(selfdrive(CP)) is CommasSelfdrive
+      assert type(selfdrive(CP)) is CommasSelfdrive and driving.lane_centering(CP) is None
       driving.set_safety_param(CP, Params())
       assert CP.safetyConfigs[0].safetyParam == 0
     for fingerprint in OTHERS[::40]:
@@ -49,6 +49,7 @@ class TestOtherCars(OpenpilotTestCase):
     CP = params_for(SUBARU.SUBARU_IMPREZA_2020)
     assert type(driving.longitudinal_planner(CP)) is planner.LongitudinalPlanner and type(driving.long_control(CP)) is longcontrol.LongControl
     assert type(driving.desire_helper(CP)) is lane_change.DesireHelper and type(selfdrive(CP)) is Selfdrive
+    assert type(driving.lane_centering(CP)) is lane_center.LaneCenter
     params = Params()
     driving.set_safety_param(CP, params)
     assert CP.safetyConfigs[0].safetyParam == 0, "off unless switched on"
@@ -89,6 +90,7 @@ class TestHooks(OpenpilotTestCase):
     for path, line in (("selfdrive/controls/plannerd.py", "driving.longitudinal_planner(CP)"),
                        ("selfdrive/controls/controlsd.py", "driving.long_control(self.CP)"),
                        ("selfdrive/controls/controlsd.py", "CC.latActive = driving.is_steering(self.CP, self.sm) and"),
+                       ("selfdrive/controls/controlsd.py", "new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive)"),
                        ("selfdrive/controls/controlsd.py", "'astralpilotState'], poll='selfdriveState')"),
                        ("selfdrive/modeld/modeld.py", "driving.desire_helper(CP)"), ("selfdrive/car/card.py", "driving.set_safety_param(self.CP, self.params)"),
                        ("selfdrive/controls/lib/longitudinal_planner.py", "plan_send.valid = self.is_valid(sm)"),

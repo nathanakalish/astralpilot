@@ -13,7 +13,12 @@ def bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get("BridgeLink") is not None or params.get("BridgeCode") is not None
 
 
+def maps(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get("SpeedLimitSign", return_default=True) != 0
+
+
 procs = [
   DaemonProcess("tailscale", "openpilot.astralpilot.tailscale.daemon", "TailscalePid", tailscale, enabled=not PC),
   DaemonProcess("bridge", "openpilot.astralpilot.bridge", "BridgePid", bridge, enabled=not PC),
+  DaemonProcess("maps", "openpilot.astralpilot.maps", "SpeedLimitPid", maps, enabled=not PC),
 ]

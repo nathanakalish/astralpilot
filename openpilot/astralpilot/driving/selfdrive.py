@@ -43,6 +43,7 @@ class Selfdrive(CommasSelfdrive):
     self.turn_limit = TurnLimit()
     self.sm = messaging.SubMaster(['astralpilotPandaState', 'astralpilotCommand'])
     self.pm = messaging.PubMaster(['astralpilotState'])
+    self.lane_centering = False
     self.ready = False  # selfdrived has started and asks update() now
 
   @property
@@ -62,6 +63,7 @@ class Selfdrive(CommasSelfdrive):
 
   def read_params(self, params) -> None:
     self.steering.blinker_pauses = bool(params.get("BlinkerPausesSteering", return_default=True))
+    self.lane_centering = params.get_bool("LaneCentering")
 
   def update_events(self, CS, events, sm) -> None:
     controls = sm['controlsState']
@@ -88,6 +90,7 @@ class Selfdrive(CommasSelfdrive):
     state.steeringWanted = self.steering.wanted
     state.steeringWaiting = self.steering.waiting
     state.steeringSeparate = self.steering.can_be_alone
+    state.laneCentering = self.lane_centering
     self.pm.send('astralpilotState', msg)
 
 

@@ -4,7 +4,8 @@ Astralpilot is a driver assistance system for the comma four and the comma 3X. I
 not affiliated with or endorsed by comma.ai.
 
 It drives as openpilot does, with a look of its own. One car has more: on the Subaru Impreza 2020-22 and Crosstrek 2020-23 it steers, follows and stops in a way made
-for that car, and can keep steering after you brake, if you switch that on. [CHANGELOG.md](../CHANGELOG.md) says what each version brings.
+for that car. It can also keep to the middle of the lane, and keep steering after you brake, if you switch that on. Astralpilot's own settings are only on the comma
+four's screen for now. [CHANGELOG.md](../CHANGELOG.md) says what each version brings.
 
 > [!WARNING]
 > This is a driver assistance system, not a self-driving car. You have to pay attention at all times and be ready to take over. You are responsible for following
@@ -38,7 +39,12 @@ README says about it:
 >
 > By using openpilot, you agree to [our Privacy Policy](https://comma.ai/privacy). You understand that use of this software or its related services will generate certain types of user data, which may be logged and stored at the sole discretion of comma. By accepting this agreement, you grant an irrevocable, perpetual, worldwide right to comma for the use of this data.
 
+With the speed limit sign switched on, Astralpilot downloads the map of your area from this project's releases on GitHub, in squares of 2 by 2 degrees, and the next ones
+when you come within about 30 miles of them. So GitHub can tell roughly which region you are in. Where exactly you are is worked out on the device.
+
 ## Licensing
+
+The maps for the speed limit sign are made from [OpenStreetMap](https://www.openstreetmap.org/copyright): © OpenStreetMap contributors, under the Open Database License.
 
 openpilot is released under the MIT license, and so are the changes made here. See [LICENSE](../LICENSE). openpilot's README says:
 

@@ -86,6 +86,14 @@ class TestSelfdrive(OpenpilotTestCase):
     self.own.read_params(params)
     assert not self.own.steering.blinker_pauses
 
+  def test_lane_centering_goes_to_controlsd(self):
+    params = Params()
+    for on in (False, True, False):
+      params.put_bool("LaneCentering", on, block=True)
+      self.own.read_params(params)
+      self.step()
+      assert self.out['astralpilotState'].laneCentering == on
+
   def test_a_turn_too_tight(self):
     self.sm['carControl'].latActive = True
     self.CS.steeringAngleDeg = 95.0

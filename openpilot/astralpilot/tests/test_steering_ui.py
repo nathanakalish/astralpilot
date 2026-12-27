@@ -150,9 +150,9 @@ class TestSteering(OpenpilotTestCase):
     assert not any(c.is_visible for c in controls.values())
     for fingerprint, shown in (("TOYOTA_RAV4_TSS2", False), ("SUBARU_IMPREZA_2020", True)):
       ui_state.CP = car.CarParams.new_message(carFingerprint=fingerprint).as_reader()
-      assert [c.is_visible for c in controls.values()] == [shown, shown]
-    apart, blinker = controls.values()
-    assert not apart.enabled and blinker.enabled, "the panda and card learn it as the car starts"
+      assert [c.is_visible for c in controls.values()] == [shown] * 3
+    centering, apart, blinker = controls.values()
+    assert not apart.enabled and blinker.enabled and centering.enabled, "the panda and card learn it as the car starts"
     ui_state.started = False
     assert apart.enabled
 

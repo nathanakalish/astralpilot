@@ -2,12 +2,16 @@ Astralpilot 0.1 (2026-12-26)
 ========================
 * The first version, on openpilot 1.0. It drives as openpilot does, but on the Subaru Impreza 2020-22 and Crosstrek 2020-23 it has more:
 * Steering with openpilot's torque controller, which lets go in time where the power steering would fault and tells you when a turn is too tight for it. One lane change per signal. It pauses while you signal for a turn under 25 mph
+* Lane centering: a light pull to the middle of the lane and off its lines, where the driving model picks its own place. Off until you switch it on
 * Gas and brakes, as alpha longitudinal: closer following at low speed, early and even braking, soft stops, and set speeds from 5 mph. Off until you switch it on, and the car's own emergency braking is off with it
 * Steering without cruise: it stays on after you brake, and a tap on the wheel on the screen switches only the steering. Off until you switch it on
 * A name, a star and a version of its own
 * Pleiades, a theme for the comma four: a star cluster behind the home screen, and blue in place of green while driving
 * The road stays in color while Astralpilot drives
+* Path colors on the comma four, for cars whose gas and brakes Astralpilot controls: amber where it means to slow down, red while it brakes hard or for a stop, white while you have the gas
+* A speed limit sign on the comma four, with the limits from OpenStreetMap, in the USA only: never, when it changes, or always. Never until you choose
 * Tailscale in the network settings: a private network for your own devices, to reach the comma over SSH from anywhere. Off until you switch it on
 * A bridge in the network settings: scan the code of an Astralpilot Bridge, a program for your own server, and it keeps all your drives, and lets you change settings and update the comma from its page. Off until you do
 * An About page at the end of the settings
+* All settings of its own are only on the comma four's screen for now
 

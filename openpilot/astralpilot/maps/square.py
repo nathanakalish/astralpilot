@@ -1,0 +1,95 @@
+"""A map file: the roads of a square of 2 by 2 degrees, with their speed limits. A zip of numpy arrays, a few megabytes at most.
+
+  about    version, date of the data (days since 1970)
+  points   latitude and longitude of every road's points, 1e-6 deg, each less the one before it
+  lengths  points per road
+  limits   mph along the road and against it, 0: not known
+  kinds    KINDS, and ONE_WAY for the ones that are
+"""
+import dataclasses
+import io
+import math
+from typing import Self
+
+import numpy as np
+
+VERSION = 1
+SIDE = 2  # deg
+MARGIN = 0.02  # deg of the neighbors' roads in every file: whoever drives along an edge doesn't change files all the time
+DEGREE = 1_000_000
+METERS = 111_320.0  # per degree of latitude
+
+KINDS = ("motorway", "trunk", "primary", "secondary", "tertiary", "minor", "link")
+ONE_WAY = 128
+
+
+def corner(lat: float, lon: float) -> tuple[int, int]:
+  """The southwest one of the square this is in"""
+  return math.floor(lat / SIDE) * SIDE, math.floor(lon / SIDE) * SIDE
+
+
+def name_of(south: int, west: int) -> str:
+  return f"{'N' if south >= 0 else 'S'}{abs(south):02d}{'E' if west >= 0 else 'W'}{abs(west):03d}"
+
+
+def names_around(lat: float, lon: float, reach: float) -> list[str]:
+  """The square of a place first, then the others within reach, in degrees of latitude"""
+  wide = reach / max(math.cos(math.radians(lat)), 0.1)
+  names = [name_of(*corner(lat + dy * reach, lon + dx * wide)) for dy in (0, -1, 1) for dx in (0, -1, 1)]
+  return list(dict.fromkeys(names))
+
+
+@dataclasses.dataclass(frozen=True)
+class Square:
+  south: int
+  west: int
+  date: int
+  points: np.ndarray  # n x 2, 1e-6 deg
+  first: np.ndarray  # of each road's points, and the end of the last
+  limits: np.ndarray  # roads x 2, mph
+  kinds: np.ndarray
+
+  def __post_init__(self):
+    # a segment goes from its point to the next one of the same road
+    road_of_point = np.repeat(np.arange(len(self.kinds), dtype=np.int32), np.diff(self.first))
+    starts = np.flatnonzero(road_of_point[1:] == road_of_point[:-1]).astype(np.int32)
+    object.__setattr__(self, "segments", starts)
+    object.__setattr__(self, "road_of_segment", road_of_point[starts])
+
+  segments: np.ndarray = dataclasses.field(init=False)
+  road_of_segment: np.ndarray = dataclasses.field(init=False)
+
+  def has(self, lat: float, lon: float, more: float = 0.0) -> bool:
+    return self.south - more <= lat < self.south + SIDE + more and self.west - more <= lon < self.west + SIDE + more
+
+  def near(self, lat: float, lon: float, reach: float) -> np.ndarray:
+    """Which segments may come within reach meters of a place. It goes over all of them: a few milliseconds"""
+    dy, dx = reach / METERS * DEGREE, reach / (METERS * math.cos(math.radians(lat))) * DEGREE
+    found = np.ones(len(self.segments), dtype=bool)
+    for axis, (at, d) in enumerate(((lat * DEGREE, dy), (lon * DEGREE, dx))):
+      a, b = self.points[self.segments, axis], self.points[self.segments + 1, axis]
+      found &= (np.maximum(a, b) >= at - d) & (np.minimum(a, b) <= at + d)
+    return np.flatnonzero(found)
+
+  def save(self) -> bytes:
+    out = io.BytesIO()
+    np.savez_compressed(out, about=np.array([VERSION, self.date, self.south, self.west], np.int32),
+                        points=np.diff(self.points, axis=0, prepend=np.zeros((1, 2), np.int32)).astype(np.int32),
+                        lengths=np.diff(self.first).astype(np.uint16), limits=self.limits.astype(np.uint8), kinds=self.kinds.astype(np.uint8))
+    return out.getvalue()
+
+  @classmethod
+  def load(cls, data: bytes) -> Self:
+    """ValueError if it isn't one"""
+    try:
+      with np.load(io.BytesIO(data), allow_pickle=False) as z:
+        version, date, south, west = z["about"].tolist()
+        if version != VERSION:
+          raise ValueError(f"version {version}")
+        points, lengths, limits, kinds = np.cumsum(z["points"], axis=0, dtype=np.int32), z["lengths"].astype(np.int32), z["limits"], z["kinds"]
+    except Exception as e:  # numpy, zipfile and zlib each have some of their own
+      raise ValueError("not a map file") from e
+    first = np.concatenate(([0], np.cumsum(lengths))).astype(np.int32)
+    if points.shape != (first[-1], 2) or limits.shape != (len(lengths), 2) or kinds.shape != lengths.shape or (lengths < 2).any():
+      raise ValueError("a broken map file")
+    return cls(south, west, date, points, first, limits, kinds)

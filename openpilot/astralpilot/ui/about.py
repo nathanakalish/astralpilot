@@ -47,6 +47,7 @@ class AboutLayout(NavScroller):
       GreyBigButton("based on", f"openpilot {get_version()}"),
       license_btn,
       GreyBigButton("source and help", SOURCE.replace("/", "/\n", 1)),
+      GreyBigButton("map data", "© OpenStreetMap contributors,\nopenstreetmap.org/copyright"),
       GreyBigButton("", "Thank you to everyone who works on openpilot."),
     ])
 

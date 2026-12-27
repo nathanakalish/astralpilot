@@ -1,0 +1,559 @@
+import hashlib
+import http.client
+import importlib.util
+import itertools
+import json
+import math
+import os
+import random
+import tempfile
+import threading
+import urllib.error
+from email.message import Message
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest import mock
+
+import numpy as np
+
+from openpilot.astralpilot.maps import daemon as daemon_py, files as files_py
+from openpilot.astralpilot.maps.daemon import Daemon, wanted
+from openpilot.astralpilot.maps.files import MOST, Files
+from openpilot.astralpilot.maps.matcher import FORGET, GAP, Fix, Matcher
+from openpilot.astralpilot.maps.square import DEGREE, KINDS, METERS, ONE_WAY, VERSION, Square, corner, name_of, names_around
+from openpilot.cereal import messaging
+from openpilot.common.constants import CV
+from openpilot.common.params import Params
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.system.manager.process import DaemonProcess
+from openpilot.system.manager.process_config import managed_processes
+
+LAT, LON = 41.0, -101.0  # the middle of a square
+NORTH, EAST = 0.0, 90.0
+PRIMARY, MINOR, LINK, MOTORWAY = (KINDS.index(k) for k in ("primary", "minor", "link", "motorway"))
+
+
+def place(north: float, east: float) -> tuple[float, float]:
+  """m from the middle of the square"""
+  return LAT + north / METERS, LON + east / (METERS * math.cos(math.radians(LAT)))
+
+
+def make(*roads: tuple) -> Square:
+  """Each: points in m north and east, mph along and against it, kind"""
+  points = [np.rint(np.array([place(*p) for p in road[0]]) * DEGREE).astype(np.int32) for road in roads]
+  first = np.concatenate(([0], np.cumsum([len(p) for p in points])))
+  south, west = corner(LAT, LON)
+  return Square(south, west, 20000, np.concatenate(points), first, np.array([r[1] for r in roads], np.uint8), np.array([r[2] for r in roads], np.uint8))
+
+
+class Drive:
+  def __init__(self, square: Square):
+    self.matcher, self.t = Matcher(), 0.0
+    self.matcher.use(square)
+    self.random = random.Random(1)
+
+  def go(self, points: list[tuple[float, float]], speed: float = 15.0, off: float = 0.0, noise: float = 0.0, every: float = 0.4) -> list[int]:
+    """Along these points, off m to the right of them. The limits on the way"""
+    out = []
+    for a, b in itertools.pairwise(points):
+      d, length = np.subtract(b, a), math.dist(a, b)
+      bearing = math.degrees(math.atan2(d[1], d[0]))
+      for s in np.arange(0.0, length, speed * every):
+        north, east = np.array(a) + d * s / length + np.array([-d[1], d[0]]) / length * off + [self.random.gauss(0, noise), self.random.gauss(0, noise)]
+        self.t += every
+        out.append(self.matcher.update(Fix(self.t, *place(north, east), bearing % 360, speed, 1.0)))
+    return out
+
+
+class TestSquare(OpenpilotTestCase):
+  def test_names(self):
+    assert (name_of(40, -102), name_of(-2, 8), name_of(0, 0)) == ("N40W102", "S02E008", "N00E000")
+    assert corner(41.6, -100.3) == (40, -102) and corner(-0.1, 0.1) == (-2, 0) and corner(42.0, -100.0) == (42, -100)
+    assert names_around(41.0, -101.0, 0.4) == ["N40W102"]
+    assert set(names_around(41.9, -100.1, 0.4)) == {"N40W102", "N42W102", "N40W100", "N42W100"}
+
+  def test_there_and_back(self):
+    square = make(([(0, 0), (500, 0), (500, 700)], (35, 30), PRIMARY), ([(0, 0), (-300, 5)], (0, 0), MINOR | ONE_WAY))
+    again = Square.load(square.save())
+    for name in ("south", "west", "date", "points", "first", "limits", "kinds", "segments", "road_of_segment"):
+      assert np.array_equal(getattr(again, name), getattr(square, name)), name
+    assert again.segments.tolist() == [0, 1, 3] and again.road_of_segment.tolist() == [0, 0, 1]
+
+  def test_anything_else_is_refused(self):
+    good = make(([(0, 0), (500, 0)], (35, 30), PRIMARY)).save()
+    for bad in (b"", b"<html>please sign in</html>", good[:100], good[:-40]):
+      with self.assertRaises(ValueError):
+        Square.load(bad)
+    with mock.patch("openpilot.astralpilot.maps.square.VERSION", VERSION + 1), self.assertRaises(ValueError):
+      Square.load(good)
+
+  def test_near(self):
+    square = make(([(0, 0), (0, 5000)], (35, 35), PRIMARY), ([(900, 0), (900, 100)], (25, 25), MINOR))
+    assert square.near(*place(50, 2500), 100).tolist() == [0], "between its points, too"
+    assert square.near(*place(450, 50), 100).tolist() == []
+    assert square.near(*place(450, 50), 460).tolist() == [0, 1]
+
+
+class TestMatcher(OpenpilotTestCase):
+  def test_a_road_with_a_limit(self):
+    drive = Drive(make(([(0, 0), (2000, 0)], (35, 45), PRIMARY)))
+    assert drive.go([(0, 0), (1000, 0)], off=3)[3:] == [35] * (len(drive.go([(0, 0), (1000, 0)], off=3)) - 3)
+    drive = Drive(make(([(0, 0), (2000, 0)], (35, 45), PRIMARY)))
+    assert set(drive.go([(1000, 0), (0, 0)], off=3)[3:]) == {45}, "the other way"
+
+  def test_no_road_and_no_limit(self):
+    assert not any(Drive(make(([(0, 500), (2000, 500)], (35, 35), PRIMARY))).go([(0, 0), (1000, 0)]))
+    assert not any(Drive(make(([(0, 0), (2000, 0)], (0, 0), MINOR))).go([(0, 0), (1000, 0)]))
+    drive = Drive(make(([(0, 500), (2000, 500)], (35, 35), PRIMARY)))
+    drive.go([(0, 0), (1000, 0)])
+    assert drive.matcher.off_the_map
+
+  def test_roads_that_cross(self):
+    square = make(([(0, 0), (1000, 0), (2000, 0)], (35, 35), PRIMARY), ([(1000, -900), (1000, 0), (1000, 900)], (25, 25), MINOR),
+                  ([(1500, -900), (1500, 900)], (60, 60), MOTORWAY))  # a bridge: no common point
+    assert set(Drive(square).go([(0, 0), (2000, 0)], off=3, noise=2)[3:]) == {35}
+
+  def test_a_turn(self):
+    square = make(([(0, 0), (1000, 0), (2000, 0)], (35, 35), PRIMARY), ([(1000, 0), (1000, 900)], (25, 25), MINOR))
+    limits = Drive(square).go([(0, 0), (1000, 0), (1000, 500)], speed=6.0, off=3)
+    turned = round(1000 / 6.0 / 0.4)
+    assert set(limits[3:turned]) == {35} and set(limits[turned + 6:]) == {25}, "within two and a half seconds"
+    assert 0 not in limits[3:], "and nothing in between"
+
+  def test_a_road_beside_the_freeway(self):
+    square = make(([(0, 0), (4000, 0)], (60, 0), MOTORWAY | ONE_WAY), ([(0, 24), (4000, 24)], (35, 35), MINOR))
+    assert set(Drive(square).go([(0, 0), (4000, 0)], speed=28, off=4, noise=2)[3:]) == {60}
+    assert set(Drive(square).go([(0, 24), (4000, 24)], speed=15, off=-2, noise=2)[3:]) == {35}
+
+  def test_an_exit(self):
+    square = make(([(0, 0), (1000, 0), (3000, 0)], (60, 0), MOTORWAY | ONE_WAY), ([(1000, 0), (1200, 12), (1500, 60), (1700, 160)], (0, 0), LINK | ONE_WAY))
+    drive = Drive(square)
+    assert set(drive.go([(0, 0), (1000, 0)], speed=25, off=2)[3:]) == {60}
+    limits = drive.go([(1000, 0), (1200, 12), (1500, 60), (1700, 160)], speed=20, off=1)
+    assert limits[0] == 60 and limits[-1] == 0 and np.count_nonzero(np.diff(limits)) == 1
+    drive = Drive(square)
+    assert set(drive.go([(0, 0), (3000, 0)], speed=25, off=2, noise=1.5)[3:]) == {60}, "driving past it"
+
+  def test_against_a_one_way_road_is_another_road(self):
+    square = make(([(0, 0), (2000, 0)], (60, 0), MOTORWAY | ONE_WAY), ([(2000, -14), (0, -14)], (55, 0), MOTORWAY | ONE_WAY))
+    assert set(Drive(square).go([(2000, -7), (0, -7)], speed=28)[3:]) == {55}
+
+  def test_a_piece_without_a_limit(self):
+    def road(gap: float, kind: int = PRIMARY) -> list[int]:
+      square = make(([(0, 0), (1000, 0)], (50, 50), PRIMARY), ([(1000, 0), (1000 + gap, 0)], (0, 0), kind), ([(1000 + gap, 0), (3000, 0)], (50, 50), PRIMARY))
+      return Drive(square).go([(0, 0), (3000, 0)], speed=20, off=3)[3:]
+    assert set(road(GAP * 0.6)) == {50}, "forgotten on the map"
+    assert road(600).count(0) > 40
+    assert 0 in road(GAP * 0.6, kind=LINK)
+
+  def test_a_street_without_a_limit_after_a_turn(self):
+    square = make(([(0, 0), (1000, 0)], (25, 25), MINOR), ([(500, 0), (500, 900)], (0, 0), MINOR))
+    limits = Drive(square).go([(0, 0), (500, 0), (500, 300)], speed=6.0, off=2)
+    assert limits[round(500 / 6.0 / 0.4) - 3] == 25 and set(limits[round(500 / 6.0 / 0.4) + 8:]) == {0}, "not the last street's"
+
+  def test_standing(self):
+    drive = Drive(make(([(0, 0), (2000, 0)], (35, 35), PRIMARY), ([(280, 0), (280, 900)], (25, 25), MINOR)))
+    drive.go([(0, 0), (300, 0)], off=3)
+    for bearing in range(0, 360, 10):  # GPS has no direction then
+      drive.t += 0.4
+      assert drive.matcher.update(Fix(drive.t, *place(300, 3), float(bearing), 0.1, 1.0)) == 35
+    for north in range(300, 270, -1):  # and it drifts: here to a street that crosses
+      drive.t += 0.4
+      assert drive.matcher.update(Fix(drive.t, *place(north, 18), 90.0, 0.1, 1.0)) == 35
+
+  def test_without_gps_for_a_while(self):
+    drive = Drive(make(([(0, 0), (2000, 0)], (35, 35), PRIMARY), ([(0, 400), (2000, 400)], (25, 25), MINOR)))
+    drive.go([(0, 0), (500, 0)])
+    drive.t += FORGET + 1
+    assert set(drive.go([(500, 400), (900, 400)])[3:]) == {25}, "wherever it is then"
+
+  def test_out_of_a_tunnel_onto_the_road_beside(self):
+    drive = Drive(make(([(0, 0), (4000, 0)], (60, 60), PRIMARY), ([(2000, 20), (4000, 20)], (30, 30), MINOR)))
+    drive.go([(0, 0), (1500, 0)])
+    drive.t += FORGET + 1
+    assert set(drive.go([(2500, 19), (3000, 19)])) == {30}, "what was before the gap counts no more"
+
+  def test_a_street_under_the_freeway(self):
+    square = make(([(0, 0), (6000, 0)], (60, 60), MOTORWAY), ([(1000, 9), (6000, 9)], (25, 25), PRIMARY))
+    for off, length in ((4, 4000), (9, 2000)):  # in the outer lane it is right above the street
+      assert set(Drive(square).go([(0, 0), (length, 0)], speed=25, off=off, noise=1)[3:]) == {60}, "no way down there"
+
+  def test_between_two_roads(self):
+    square = make(([(0, 0), (2000, 0)], (45, 45), PRIMARY), ([(0, 14), (2000, 14)], (25, 25), MINOR))
+    assert set(Drive(square).go([(0, 8), (200, 8)])) == {0}, "it could be either"
+
+  def test_outside_of_the_map(self):
+    matcher = Matcher()
+    assert matcher.update(Fix(0.0, LAT, LON, 0.0, 10.0, 1.0)) == 0
+    matcher.use(make(([(0, 0), (2000, 0)], (35, 35), PRIMARY)))
+    assert matcher.update(Fix(0.0, LAT + 3, LON, 0.0, 10.0, 1.0)) == 0
+
+  def test_another_file(self):
+    drive = Drive(make(([(0, 0), (2000, 0)], (35, 35), PRIMARY)))
+    drive.go([(0, 0), (500, 0)])
+    drive.matcher.use(make(([(500, 900), (900, 900)], (25, 25), MINOR), ([(0, 0), (2000, 0)], (40, 40), PRIMARY)))
+    assert drive.go([(500, 0), (600, 0)])[-1] == 40
+
+
+class Server:
+  """GitHub's releases"""
+
+  def __init__(self, names: tuple[str, ...]):
+    self.asked: list[str] = []
+    self.fail: Exception | None = None
+    self.files: dict[str, bytes] = {}
+    self.publish(names, "maps-2027-01-03-0917")
+
+  def publish(self, names: tuple[str, ...], release: str) -> None:
+    self.release = release
+    self.files |= {f"{release}/{n}.npz": f"{n} {release}".encode() for n in names}
+    squares = {n: {"size": len(d := self.files[f"{release}/{n}.npz"]), "sha256": hashlib.sha256(d).hexdigest()} for n in names}
+    self.files["maps/index.json"] = json.dumps({"version": VERSION, "release": release, "squares": squares}).encode()
+
+  def __call__(self, name: str) -> bytes:
+    self.asked.append(name)
+    if self.fail:
+      raise self.fail
+    if name not in self.files:
+      raise urllib.error.HTTPError(name, 404, "Not Found", Message(), None)
+    return self.files[name]
+
+
+class TestFiles(OpenpilotTestCase):
+  FIRST, SECOND = "maps-2027-01-03-0917", "maps-2027-02-03-0917"
+
+  def setUp(self):
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    self.folder, self.now = Path(folder.name) / "maps", 1000.0
+    self.server = Server(("N40W102", "N42W102", "N30W090"))
+    self.files = self.open()
+
+  def open(self) -> Files:
+    return Files(self.folder, self.server, lambda: self.now)
+
+  def wait(self, t: float) -> None:
+    self.now += t + 1
+
+  def test_what_is_around_and_nothing_else(self):
+    assert self.files.step(41.9, -101.0, metered=True)
+    assert self.server.asked == ["maps/index.json", f"{self.FIRST}/N40W102.npz", f"{self.FIRST}/N42W102.npz"]
+    assert self.files.path("N40W102").read_bytes() == f"N40W102 {self.FIRST}".encode() and not list(self.folder.glob("*.new"))
+    assert not self.files.step(41.9, -101.0, metered=False) and len(self.server.asked) == 3
+    assert not self.files.step(10.0, 10.0, metered=False) and len(self.server.asked) == 3, "no map of that: nobody is asked"
+    self.files = self.open()
+    assert self.files.index and not self.files.step(41.9, -101.0, metered=False) and self.server.asked[3:] == ["maps/index.json"]
+
+  def test_newer_ones_wait_for_wifi(self):
+    self.files.step(41.0, -101.0, metered=True)
+    self.server.publish(("N40W102",), self.SECOND)
+    assert not self.files.step(41.0, -101.0, metered=False), "it looks once a day"
+    self.wait(files_py.LOOK)
+    assert not self.files.step(41.0, -101.0, metered=True)
+    assert self.files.step(41.0, -101.0, metered=False) and self.files.path("N40W102").read_bytes() == f"N40W102 {self.SECOND}".encode()
+
+  def test_trouble(self):
+    for i, error in enumerate((TimeoutError(), ValueError(), http.client.IncompleteRead(b""), urllib.error.HTTPError("", 503, "", Message(), None))):
+      self.server.fail = error
+      asked = len(self.server.asked)
+      assert not self.files.step(41.0, -101.0, metered=False) and len(self.server.asked) == asked + 1
+      self.wait(files_py.RETRY[max(min(i, len(files_py.RETRY) - 1) - 1, 0)] - 2 if i else 0)
+      assert not self.files.step(41.0, -101.0, metered=False) and len(self.server.asked) == asked + 1, "longer each time"
+      self.wait(files_py.RETRY[-1])
+    self.server.fail = None
+    assert self.files.step(41.0, -101.0, metered=False)
+
+  def test_without_network_it_tries_again_every_minute(self):
+    self.server.fail = urllib.error.URLError("no address")
+    for _ in range(300):
+      assert not self.files.step(41.0, -101.0, metered=True)
+      self.wait(60)
+    self.server.fail = None
+    assert self.files.step(41.0, -101.0, metered=True), "there at once, however long that was"
+
+  def test_nothing_there_yet(self):
+    self.server.files = {}
+    assert not self.files.step(41.0, -101.0, metered=False)
+    for page in (b"<html>please sign in</html>", b"[]", b"{}", b'{"version": 99, "squares": {}}', b'{"version": 1, "release": "maps-2027-01-03", "squares": 5}',
+                 b'{"version": 1, "release": "../../../elsewhere/x", "squares": {}}', b'{"version": 1, "release": 7, "squares": {}}'):
+      self.server.files["maps/index.json"] = page
+      self.wait(files_py.RETRY[-1])
+      asked = len(self.server.asked)
+      assert not self.files.step(41.0, -101.0, metered=False) and self.files.index == {} and len(self.server.asked) == asked + 1
+
+  def test_a_damaged_file_does_not_cost_more_than_once_a_day(self):
+    good = self.server.files[f"{self.FIRST}/N40W102.npz"]
+    self.server.files[f"{self.FIRST}/N40W102.npz"] = b"x" * len(good)
+    for _ in range(24 * 60 - 5):
+      self.files.step(41.9, -101.0, metered=True)
+      self.wait(59)
+    assert self.server.asked.count(f"{self.FIRST}/N40W102.npz") == 1 and not self.files.path("N40W102").exists()
+    assert self.files.path("N42W102").exists(), "and doesn't hold up the next one"
+    self.server.files[f"{self.FIRST}/N40W102.npz"] = good
+    self.wait(files_py.LOOK)
+    assert self.files.step(41.9, -101.0, metered=True)
+
+  def test_cut_off(self):
+    good = self.server.files[f"{self.FIRST}/N40W102.npz"]
+    self.server.files[f"{self.FIRST}/N40W102.npz"] = good[:5]
+    assert not self.files.step(41.0, -101.0, metered=True) and not self.files.path("N40W102").exists()
+    self.server.files[f"{self.FIRST}/N40W102.npz"] = good
+    self.wait(files_py.RETRY[0])
+    assert self.files.step(41.0, -101.0, metered=True), "soon again: that was the connection"
+
+  def test_the_release_is_gone(self):
+    self.files.step(41.0, -101.0, metered=True)
+    self.server.files.clear()
+    self.server.publish(("N40W102", "N30W090"), self.SECOND)
+    assert not self.files.step(31.0, -89.0, metered=True)
+    self.wait(files_py.RETRY[0])
+    assert self.files.step(31.0, -89.0, metered=True) and self.server.asked[-2:] == ["maps/index.json", f"{self.SECOND}/N30W090.npz"]
+
+  def test_the_power_goes_between_the_file_and_its_mark(self):
+    self.files.step(41.0, -101.0, metered=False)
+    (self.folder / "N40W102.sha256").unlink()
+    assert self.files.step(41.0, -101.0, metered=False), "again, to be sure"
+
+  def test_damaged_on_the_disk(self):
+    data = make(([(0, 0), (500, 0), (900, 300)], (35, 30), PRIMARY)).save()
+    self.server.files[f"{self.FIRST}/N40W102.npz"] = data
+    index = json.loads(self.server.files["maps/index.json"])
+    index["squares"]["N40W102"] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    self.server.files["maps/index.json"] = json.dumps(index).encode()
+    self.files.step(41.0, -101.0, metered=True)
+    assert self.files.load("N40W102") is not None and self.files.load("N42W102") is None
+    r, broken = random.Random(3), 0
+    for _ in range(60):
+      worse = bytearray(data)
+      worse[r.randrange(len(data))] ^= 1 << r.randrange(8)
+      self.files.path("N40W102").write_bytes(worse)
+      if self.files.load("N40W102") is None:
+        broken += 1
+        assert not self.files.path("N40W102").exists() and self.files.missing(41.0, -101.0, metered=True) == ["N40W102"], "it comes again"
+        assert self.files.step(41.0, -101.0, metered=True)
+    assert broken > 10
+
+  def test_makes_room(self):
+    names = tuple(name_of(30, west) for west in range(-120, -120 + 2 * (MOST + 3), 2))
+    self.server.publish(names, self.SECOND)
+    for i, name in enumerate(names):
+      self.files.step(31.0, -119.0 + 2 * i, metered=False)
+      os.utime(self.files.path(name), (i, i))
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == sorted(names[-MOST:]) and len(list(self.folder.glob("*.sha256"))) == MOST
+
+  def test_what_is_in_use_stays(self):
+    self.files.step(41.0, -101.0, metered=False)
+    path = self.files.path("N40W102")
+    path.write_bytes(make(([(0, 0), (500, 0)], (35, 30), PRIMARY)).save())
+    os.utime(path, (1, 1))
+    assert self.files.load("N40W102") is not None and path.stat().st_mtime > 1000
+
+  def test_only_names_of_squares_reach_the_disk(self):
+    index = json.loads(self.server.files["maps/index.json"])
+    index["squares"]["../../etc/x"] = index["squares"]["N40W102"]
+    self.server.files["maps/index.json"] = json.dumps(index).encode()
+    self.files.step(41.0, -101.0, metered=False)
+    assert {p.name for p in self.folder.iterdir()} == {"index.json", "N40W102.npz", "N40W102.sha256"}
+
+  def test_fetch(self):
+    with mock.patch.object(files_py.urllib.request, "urlopen") as urlopen:
+      urlopen.return_value.__enter__.return_value.read.side_effect = lambda n: b"x" * min(n, 10)
+      assert files_py.fetch("maps/index.json") == b"x" * 10
+      assert urlopen.call_args.args == ("https://github.com/nathanakalish/astralpilot/releases/download/maps/index.json",)
+      urlopen.return_value.__enter__.return_value.read.side_effect = lambda n: b"x" * n
+      with mock.patch.object(files_py, "LARGEST", 100), self.assertRaises(ValueError):
+        files_py.fetch("maps/index.json")
+
+
+class TestDaemon(OpenpilotTestCase):
+  def setUp(self):
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    self.folder, self.params, self.now = Path(folder.name), Params(), 100.0
+    self.gps = messaging.PubMaster(["gpsLocationExternal"])
+    self.daemon = Daemon(self.params, self.folder, clock=lambda: self.now)
+    self.out = messaging.SubMaster(["astralpilotMap"])
+
+  def put_map(self, limit: int) -> None:
+    south, west = corner(LAT, LON)
+    path = self.folder / f"{name_of(south, west)}.npz"
+    path.unlink(missing_ok=True)
+    path.write_bytes(make(([(0, 0), (5000, 0)], (limit, limit), PRIMARY)).save())
+
+  def drive(self, north: float, east: float = 2.0, fix: bool = True, speed: float = 15.0, accuracy: float = 1.0):
+    msg = messaging.new_message("gpsLocationExternal", valid=True)
+    g = msg.gpsLocationExternal
+    g.latitude, g.longitude = place(north, east)
+    g.hasFix, g.bearingDeg, g.speed, g.horizontalAccuracy = fix, 0.0, speed, accuracy
+    msg.logMonoTime = int(self.now * 1e9)
+    self.now += 0.4
+    self.gps.send("gpsLocationExternal", msg)
+    self.daemon.sm.recv_time["gpsLocationExternal"] = self.now
+    with mock.patch.object(messaging.time, "monotonic", lambda: self.now):
+      self.daemon.step()
+    self.out.update(200)
+    return self.out["astralpilotMap"]
+
+  def test_from_gps_to_the_message(self):
+    assert str(self.drive(0).state) == "noMap"
+    self.put_map(35)
+    for i in range(1, 40):
+      m = self.drive(6.0 * i)
+    assert str(m.state) == "road" and abs(m.speedLimit - 35 * CV.MPH_TO_MS) < 1e-3, "it looks for the file again after a while"
+    self.put_map(45)  # a newer file
+    for i in range(40, 80):
+      m = self.drive(6.0 * i)
+    assert abs(m.speedLimit - 45 * CV.MPH_TO_MS) < 1e-3
+    m = self.drive(500, fix=False)
+    assert str(m.state) == "noPosition" and m.speedLimit == 0.0
+
+  def test_the_first_position_of_a_drive_is_far_off(self):
+    self.put_map(35)
+    assert str(self.drive(300, 20, speed=0.0, accuracy=50.0).state) == "noPosition"
+    for _ in range(10):
+      m = self.drive(300, 59, speed=0.0)
+      assert m.speedLimit == 0.0 and str(m.state) == "noRoad", "it stands beside the road, 59 m from it"
+
+  def test_the_better_gps_goes_first(self):
+    self.put_map(35)
+    worse = messaging.PubMaster(["gpsLocation"])
+    daemon, self.now = self.daemon, self.now + 1.0
+
+    def step(better: bool):
+      for service, east in (("gpsLocation", 900.0), ("gpsLocationExternal", 2.0))[:1 + better]:
+        msg = messaging.new_message(service, valid=True)
+        g = getattr(msg, service)
+        (g.latitude, g.longitude), g.hasFix, g.speed, msg.logMonoTime = place(500, east), True, 15.0, int(self.now * 1e9)
+        (self.gps if service != "gpsLocation" else worse).send(service, msg)
+      self.now += 0.4
+      with mock.patch.object(messaging.time, "monotonic", lambda: self.now):
+        daemon.sm.update(200)
+        with mock.patch.object(daemon.sm, "update"):
+          daemon.step()
+      self.out.update(200)
+      return self.out["astralpilotMap"]
+    step(better=True)  # the first message of a new publisher is lost
+    assert step(better=True).speedLimit > 0.0
+    self.now += 10.0
+    assert step(better=False).speedLimit == 0.0 and str(self.out["astralpilotMap"].state) == "noRoad", "the other one when that is gone"
+
+  def test_downloads(self):
+    calls, done = [], threading.Event()
+    files = NS(step=lambda lat, lon, metered: calls.append((lat, lon, metered)) or (len(calls) == 2 and done.set()))
+    daemon = Daemon(self.params, files=files)  # ty: ignore[invalid-argument-type]
+    for metered in (True, False):
+      with mock.patch.object(daemon_py, "Metering", lambda clock, m=metered: lambda: m), mock.patch.object(daemon_py, "CHECK", 0.01):
+        daemon.place, done = place(0, 0), threading.Event()
+        calls.clear()
+        thread = threading.Thread(target=daemon.download, args=(done,))
+        thread.start()
+        thread.join(5.0)
+        assert calls[:2] == [(*place(0, 0), metered)] * 2 and not thread.is_alive()
+
+  def test_a_broken_file(self):
+    self.put_map(35)
+    next(self.folder.glob("*.npz")).write_bytes(b"broken")
+    assert str(self.drive(0).state) == "noMap"
+
+  def test_where_the_last_drive_ended(self):
+    assert self.daemon.last_place() is None
+    msg = messaging.new_message("gpsLocationExternal", valid=True)
+    msg.gpsLocationExternal.latitude, msg.gpsLocationExternal.longitude, msg.gpsLocationExternal.hasFix = 41.5, -100.5, True
+    self.params.put("LastGPSPosition", msg.to_bytes(), block=True)
+    assert self.daemon.last_place() == (41.5, -100.5)
+    self.params.put("LastGPSPosition", b"nonsense", block=True)
+    assert self.daemon.last_place() is None
+
+  def test_it_ends_with_the_setting(self):
+    process = managed_processes["maps"]
+    assert isinstance(process, DaemonProcess) and process.module == "openpilot.astralpilot.maps", "openpilot doesn't wait for it"
+    CP = NS()
+    assert not wanted(self.params) and not process.should_run(True, self.params, CP), "off unless switched on"
+    self.params.put("SpeedLimitSign", 1, block=True)
+    assert wanted(self.params) and process.should_run(True, self.params, CP) and process.should_run(False, self.params, CP)
+    self.now += 10.0
+    daemon = Daemon(self.params, self.folder)
+    with mock.patch.object(Daemon, "download", lambda *a: None):
+      thread = threading.Thread(target=daemon.run)
+      thread.start()
+      self.params.put("SpeedLimitSign", 0, block=True)
+      thread.join(5.0)
+    assert not thread.is_alive()
+
+
+class TestBuild(OpenpilotTestCase):
+  """Only where the libraries for it are: they aren't part of openpilot's environment"""
+
+  def setUp(self):
+    if importlib.util.find_spec("osmium") is None or importlib.util.find_spec("shapely") is None:
+      self.skipTest("no osmium and shapely")
+
+  def test_limits(self):
+    from openpilot.astralpilot.maps.build import read_limits, read_one_way
+    for tags, expected in (({"maxspeed": "35 mph"}, (35, 35)), ({"maxspeed": "35mph"}, (35, 35)), ({"maxspeed": "50"}, (0, 0)),
+                           ({"maxspeed": "33 mph"}, (0, 0)),
+                           ({"maxspeed": "signals"}, (0, 0)), ({}, (0, 0)), ({"maxspeed": "25 mph", "maxspeed:backward": "35 mph"}, (25, 35)),
+                           ({"maxspeed:forward": "40 mph"}, (40, 0)), ({"maxspeed": "95 mph"}, (0, 0))):
+      assert read_limits(tags) == expected, tags
+    for tags, expected in (({"oneway": "yes"}, 1), ({"oneway": "-1"}, -1), ({"highway": "motorway"}, 1), ({"highway": "motorway", "oneway": "no"}, 0),
+                           ({"junction": "roundabout"}, 1), ({"highway": "primary"}, 0),
+                           ({"highway": "motorway", "oneway": "reversible"}, 0)):
+      assert read_one_way(tags) == expected, tags
+
+  def test_leaves_out_only_what_is_straight(self):
+    from openpilot.astralpilot.maps.build import PRECISION, leave_out_points
+    r = random.Random(2)
+    roads, at = {}, {}
+    for number in range(60):
+      points, refs, north, east, bearing = [], [], r.uniform(0, 2000), r.uniform(0, 2000), r.uniform(0, 6.28)
+      for i in range(r.randint(2, 60)):
+        points.append(place(north, east))
+        refs.append(number * 1000 + i)
+        bearing += r.gauss(0, 0.05)
+        north, east = north + 15 * math.cos(bearing), east + 15 * math.sin(bearing)
+      roads[number] = [np.rint(np.array(points) * DEGREE).astype(np.int32), np.array(refs), (35, 35), PRIMARY]
+    for number in range(0, 58, 2):  # every other one starts on a point of the next
+      other = r.randrange(len(roads[number + 1][1]))
+      roads[number][0][0], roads[number][1][0] = roads[number + 1][0][other], roads[number + 1][1][other]
+      at[number] = tuple(roads[number][0][0])
+    small = leave_out_points({n: tuple(road) for n, road in roads.items()})
+    assert sum(len(s[0]) for s in small.values()) < 0.6 * sum(len(road[0]) for road in roads.values())
+    scale = np.array([METERS, METERS * math.cos(math.radians(LAT))]) / DEGREE
+    for number, (points, limits, kind) in small.items():
+      whole = roads[number][0]
+      assert limits == (35, 35) and kind == PRIMARY and (points[0] == whole[0]).all() and (points[-1] == whole[-1]).all()
+      a, b = points[:-1] * scale, points[1:] * scale
+      for p in whole * scale:
+        along = np.clip(((p - a) * (b - a)).sum(1) / np.maximum(((b - a)**2).sum(1), 1e-9), 0, 1)
+        assert np.hypot(*(a + along[:, None] * (b - a) - p).T).min() < PRECISION + 0.3
+    for number, point in at.items():
+      assert point in set(map(tuple, small[number + 1][0].tolist())), "where two roads meet both keep the point"
+
+  def test_all_of_it(self):
+    from openpilot.astralpilot.maps import build
+    nodes = {1: place(0, 0), 2: place(0, 500), 3: place(0, 1000), 4: place(400, 500), 5: (41.99, -100.0), 6: (42.01, -100.0)}
+    ways = {10: ((1, 2, 3), {"highway": "primary", "maxspeed": "35 mph"}),
+            11: ((2, 4), {"highway": "residential", "oneway": "-1", "maxspeed:forward": "20 mph"}),
+            12: ((1, 4), {"highway": "footway"}), 13: ((1, 4), {"highway": "service"}), 14: ((3, 4), {"highway": "tertiary", "access": "private"}),
+            15: ((5, 6), {"highway": "motorway", "maxspeed": "70 mph"}),
+            16: ((1, 4), {"highway": "motorway", "maxspeed": "60 mph", "access": "no", "access:conditional": "yes @ (05:00-11:00)", "oneway": "reversible"})}
+    text = "<osm version='0.6'>" + "".join(f"<node id='{n}' lat='{lat:.7f}' lon='{lon:.7f}'/>" for n, (lat, lon) in nodes.items()) + \
+           "".join(f"<way id='{w}'>" + "".join(f"<nd ref='{n}'/>" for n in refs) + "".join(f"<tag k='{k}' v='{v}'/>" for k, v in tags.items()) + "</way>"
+                   for w, (refs, tags) in ways.items()) + "</osm>"
+    with tempfile.TemporaryDirectory() as folder:
+      out = Path(folder) / "out"
+      (Path(folder) / "made-up.osm").write_text(text)
+      # the neighbor has one of the roads as well, but only a piece of it
+      (Path(folder) / "neighbor.osm").write_text(text.replace("<way id='10'><nd ref='1'/>", "<way id='10'>").replace("<way id='11'>", "<way id='21'>"))
+      with mock.patch("sys.argv", ["build", str(out), str(Path(folder) / "neighbor.osm"), str(Path(folder) / "made-up.osm")]):
+        build.main()
+      names = {p.stem for p in out.glob("*.npz")}
+      assert {p.name for p in out.iterdir()} == {f"{n}.npz" for n in names} | {"index.json"}
+      assert names == {"N40W102", "N42W102", "N40W100", "N42W100"}, "the one on the corner is in all four"
+      square = Square.load((out / "N40W102.npz").read_bytes())
+      assert square.limits.tolist() == [[35, 35], [0, 20], [70, 70], [60, 60], [0, 20]]
+      assert square.kinds.tolist() == [PRIMARY, MINOR | ONE_WAY, MOTORWAY | ONE_WAY, MOTORWAY, MINOR | ONE_WAY]
+      assert np.diff(square.first).tolist() == [3, 2, 2, 2, 2]
+      assert square.points[square.first[1]].tolist() == [round(x * DEGREE) for x in nodes[4]], "turned around, the way cars go"
+      index = Files._read((out / "index.json").read_bytes())
+      assert set(index) == names and all(index[n]["sha256"] == hashlib.sha256((out / f"{n}.npz").read_bytes()).hexdigest() for n in names)

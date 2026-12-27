@@ -1,0 +1,198 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["numpy==2.5.5", "osmium==4.4.0", "shapely==2.2.0"]
+# ///
+"""Makes the map files: PYTHONPATH=. uv run --script openpilot/astralpilot/maps/build.py <out folder> <extract.osm.pbf, or its URL>...
+
+The extracts are for example the states of the USA from download.geofabrik.de. All extracts that touch a square have to be there for it to be complete.
+.github/workflows/maps.yaml does it for the whole country. The result is a database derived from OpenStreetMap: © OpenStreetMap
+contributors, under the Open Database License (openstreetmap.org/copyright), and so are these files.
+"""
+import argparse
+import contextlib
+import datetime
+import hashlib
+import json
+import re
+import shutil
+import tempfile
+import urllib.request
+from collections import defaultdict
+from collections.abc import Generator
+from pathlib import Path
+
+import numpy as np
+import osmium  # ty: ignore[import-not-found]
+import shapely  # ty: ignore[import-not-found]
+
+from openpilot.astralpilot.maps.square import DEGREE, KINDS, MARGIN, METERS, ONE_WAY, SIDE, VERSION, Square, name_of
+
+KIND = {"motorway": "motorway", "trunk": "trunk", "primary": "primary", "secondary": "secondary", "tertiary": "tertiary", "unclassified": "minor",
+        "residential": "minor", "living_street": "minor", "road": "minor", **dict.fromkeys((f"{k}_link" for k in KINDS[:5]), "link")}
+PRECISION = 1.5  # m a road may be off after leaving out points
+LONGEST = 60_000  # points of a road
+
+
+def read_limit(tags, ways: tuple[str, ...]) -> int:
+  """mph from the first of these tags, 0 for none. Without a unit it would be km/h, which no sign here says: mostly somebody forgot the unit"""
+  for tag in ways:
+    if (value := tags.get(tag)) is not None:
+      m = re.fullmatch(r"(\d{1,2}) ?mph", value.strip())
+      return int(m[1]) if m and 5 <= int(m[1]) <= 85 and int(m[1]) % 5 == 0 else 0
+  return 0
+
+
+def read_limits(tags) -> tuple[int, int]:
+  return read_limit(tags, ("maxspeed:forward", "maxspeed")), read_limit(tags, ("maxspeed:backward", "maxspeed"))
+
+
+def read_one_way(tags) -> int:
+  """1 along the road, -1 against it, 0 for both"""
+  value = tags.get("oneway")
+  if value in ("yes", "true", "1"):
+    return 1
+  if value in ("-1", "reverse"):
+    return -1
+  if value in ("reversible", "alternating"):
+    return 0
+  return int(value != "no" and (tags.get("highway") in ("motorway", "motorway_link") or tags.get("junction") in ("roundabout", "circular")))
+
+
+@contextlib.contextmanager
+def on_disk(extract: str, folder: Path) -> Generator[str]:
+  """Only while it is read: together they are too large to keep"""
+  if not extract.startswith("https://"):
+    yield extract
+    return
+  path = folder / "extract.osm.pbf"
+  try:
+    with urllib.request.urlopen(extract, timeout=60) as r, open(path, "wb") as f:
+      shutil.copyfileobj(r, f, 1 << 20)
+    yield str(path)
+  finally:
+    path.unlink(missing_ok=True)
+
+
+def read(path: str) -> tuple[dict, int]:
+  """Roads by OpenStreetMap's number: points (1e-6 deg), numbers of the points, limits, kind. And the day the data is from"""
+  roads = {}
+  ways = osmium.FileProcessor(path, osmium.osm.NODE | osmium.osm.WAY).with_locations().with_filter(osmium.filter.EntityFilter(osmium.osm.WAY)) \
+                                                                   .with_filter(osmium.filter.KeyFilter("highway"))
+  date = ways.header.get("osmosis_replication_timestamp") or datetime.date.today().isoformat()
+  for way in ways:
+    kind = KIND.get(way.tags["highway"])
+    if kind is None or way.tags.get("area") == "yes":
+      continue
+    # a freeway's reversible lanes are closed, but for the hours in which they are open
+    if way.tags.get("access") in ("no", "private") and "yes" not in way.tags.get("access:conditional", ""):
+      continue
+    nodes = [(n.ref, n.lat, n.lon) for n in way.nodes if n.location.valid()]
+    if len(nodes) < 2 or len(nodes) > LONGEST:
+      continue
+    along = read_one_way(way.tags)
+    limits, points = read_limits(way.tags), np.rint(np.array([n[1:] for n in nodes]) * DEGREE).astype(np.int32)
+    refs = np.array([n[0] for n in nodes], np.int64)
+    if along < 0:
+      limits, points, refs = limits[::-1], points[::-1], refs[::-1]
+    roads[way.id] = (points, refs, limits, KINDS.index(kind) | (ONE_WAY if along else 0))
+  return roads, (datetime.date.fromisoformat(date[:10]) - datetime.date(1970, 1, 1)).days
+
+
+def leave_out_points(roads: dict) -> dict:
+  """The ones a road is straight without. Not where another road starts, ends or crosses: there they have to have the same point"""
+  points, refs = (np.concatenate([r[i] for r in roads.values()]) for i in (0, 1))
+  lengths = np.array([len(r[1]) for r in roads.values()])
+  ends = np.cumsum(lengths)
+  _, which, counts = np.unique(refs, return_inverse=True, return_counts=True)
+  keep = counts[which] > 1
+  keep[ends - 1] = keep[ends - lengths] = True
+
+  # each piece from one of those to the next is made simpler by itself. The number of a point goes along as its height
+  last = np.zeros(len(points), bool)
+  last[ends - 1] = True
+  twice = keep & ~last
+  twice[ends - lengths] = False  # ends a piece and starts the next one
+  number = np.repeat(np.arange(len(points)), 1 + twice)
+  starts = np.zeros(len(number), bool)
+  starts[1:] = number[1:] == number[:-1]
+  first = np.zeros(len(points), bool)
+  first[ends - lengths] = True
+  piece = np.cumsum(starts | first[number]) - 1
+  start = np.repeat(points[ends - lengths], lengths, axis=0)  # of its road
+  north, east = ((points - start) / DEGREE * METERS).T
+  meters = np.column_stack((east * np.cos(np.radians(start[:, 0] / DEGREE)), north, np.arange(len(points))))
+  lines = shapely.simplify(shapely.linestrings(meters[number], indices=piece), PRECISION, preserve_topology=False)
+  keep[shapely.get_coordinates(lines, include_z=True)[:, 2].astype(int)] = True
+
+  lengths = np.add.reduceat(keep, ends - lengths, dtype=int)
+  parts = np.split(points[keep], np.cumsum(lengths)[:-1])
+  return {n: (part, limits, kind) for (n, (_, _, limits, kind)), part in zip(roads.items(), parts, strict=True)}
+
+
+def squares_of(points: np.ndarray) -> set[tuple[int, int]]:
+  """Whose roads these are, by their points and those a bit further"""
+  found = set()
+  for dy in (-MARGIN, MARGIN):
+    for dx in (-MARGIN, MARGIN):
+      corners = np.unique(np.floor((points / DEGREE + (dy, dx)) / SIDE).astype(int), axis=0)
+      found |= {(int(a) * SIDE, int(b) * SIDE) for a, b in corners}
+  return found
+
+
+def write_part(folder: Path, extract: int, roads: dict) -> None:
+  """What one extract has of each square, to be put together with the others: all of them at once would be too much to remember"""
+  by_square = defaultdict(list)
+  for number in sorted(roads):
+    for square in squares_of(roads[number][0]):
+      by_square[square].append(number)
+  for square, numbers in by_square.items():
+    points, limits, kinds = zip(*(roads[n] for n in numbers), strict=True)
+    np.savez(folder / f"{name_of(*square)}-{extract}.npz", square=square, numbers=numbers, lengths=[len(p) for p in points], points=np.concatenate(points),
+             limits=limits, kinds=kinds)
+
+
+def put_together(parts: list[Path], date: int) -> Square:
+  roads: dict = {}
+  for part in parts:
+    with np.load(part) as z:
+      south, west = z["square"].tolist()
+      for number, points, limits, kind in zip(z["numbers"].tolist(), np.split(z["points"], np.cumsum(z["lengths"])[:-1]), z["limits"], z["kinds"], strict=True):
+        # a road on a border is in both extracts, and in one of them maybe only in part
+        if number not in roads or len(points) > len(roads[number][0]):
+          roads[number] = (points, limits, kind)
+  points, limits, kinds = zip(*(roads[n] for n in sorted(roads)), strict=True)
+  first = np.concatenate(([0], np.cumsum([len(p) for p in points])))
+  return Square(south, west, date, np.concatenate(points), first, np.array(limits), np.array(kinds))
+
+
+def main() -> None:
+  parser = argparse.ArgumentParser()
+  parser.add_argument("out", type=Path)
+  parser.add_argument("extracts", nargs="+")
+  args = parser.parse_args()
+  args.out.mkdir(parents=True, exist_ok=True)
+
+  index = {}
+  with tempfile.TemporaryDirectory(dir=args.out) as folder:
+    parts, dates = Path(folder), []
+    for i, path in enumerate(args.extracts):
+      with on_disk(path, parts) as extract:
+        roads, date = read(extract)
+      print(path, len(roads), "roads", flush=True)
+      if roads:
+        write_part(parts, i, leave_out_points(roads))
+        dates.append(date)
+    for name in sorted({p.name.split("-")[0] for p in parts.iterdir()}):
+      square = put_together(sorted(parts.glob(f"{name}-*.npz")), min(dates))
+      data = square.save()
+      assert name == name_of(square.south, square.west) and len(Square.load(data).kinds) == len(square.kinds)
+      (args.out / f"{name}.npz").write_bytes(data)
+      index[name] = {"date": square.date, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+      print(name, len(square.kinds), "roads", len(square.points), "points", round(len(data) / 1e6, 2), "MB", flush=True)
+  release = datetime.datetime.now(datetime.UTC).strftime("maps-%Y-%m-%d-%H%M")  # where the squares go: see files.py
+  (args.out / "index.json").write_text(json.dumps({"version": VERSION, "release": release, "squares": index}, indent=1))
+
+
+if __name__ == "__main__":
+  main()

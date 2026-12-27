@@ -14,7 +14,7 @@ from openpilot.common.test import OpenpilotTestCase
 os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
 from openpilot.astralpilot.bridge import settings as bridge_settings
-from openpilot.astralpilot.ui import bridge, theme
+from openpilot.astralpilot.ui import bridge, speed_limit, theme
 from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
 from openpilot.astralpilot.ui.home import HomeLayout
 from openpilot.astralpilot.ui.onroad import ModelRenderer
@@ -24,10 +24,12 @@ from openpilot.astralpilot.ui.network import NetworkLayout
 from openpilot.astralpilot.ui.tailscale import get_state, summary
 from openpilot.astralpilot.ui.title import Title
 from openpilot.astralpilot.version import VERSION
+from openpilot.cereal import messaging
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.widgets import button
 from openpilot.selfdrive.ui.ui_state import UIStatus, device, ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -44,11 +46,13 @@ class TestState(OpenpilotTestCase):
   def test_defaults_and_changes(self):
     s, params = State(), Params()
     s.update(params)
-    assert (s.screen_theme, s.road_view_color) == (theme.PLEIADES, True)
+    assert (s.screen_theme, s.road_view_color, s.path_colors, s.speed_limit_sign) == (theme.PLEIADES, True, True, speed_limit.NEVER)
     params.put("ScreenTheme", theme.STANDARD, block=True)
     params.put_bool("RoadViewColor", False, block=True)
+    params.put_bool("PathColors", False, block=True)
+    params.put("SpeedLimitSign", speed_limit.ALWAYS, block=True)
     s.update(params)
-    assert (s.screen_theme, s.road_view_color) == (theme.STANDARD, False)
+    assert (s.screen_theme, s.road_view_color, s.path_colors, s.speed_limit_sign) == (theme.STANDARD, False, False, speed_limit.ALWAYS)
 
   def test_our_classes_are_in_use(self):
     # an update from comma could take a hook out without an error
@@ -58,6 +62,7 @@ class TestState(OpenpilotTestCase):
     onroad = "openpilot/selfdrive/ui/mici/onroad/"
     for path, line in ((onroad + "hud_renderer.py", "draw_wheel_glow("), (onroad + "hud_renderer.py", "engaged_color(WHEEL_GREEN)"),
                        (onroad + "torque_bar.py", "torque_bar_colors("), (onroad + "confidence_ball.py", "ball_colors("),
+                       (onroad + "hud_renderer.py", "self._speed_limit_sign.render(rect,"),
                        (onroad + "cameraview.py", "state.road_view_color"), ("openpilot/selfdrive/ui/ui_state.py", "own_state.update("),
                        ("openpilot/system/ui/spinner.py", "star_texture("), ("openpilot/system/updated/updated.py", "read_version("),
                        ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc"),
@@ -258,6 +263,13 @@ class TestScreens(OpenpilotTestCase):
       assert page._theme.value == name and page._color_road._checked == (number == theme.STANDARD)
     page._set_theme("standard")
     assert state.screen_theme == theme.STANDARD
+    self.addCleanup(setattr, state, "speed_limit_sign", state.speed_limit_sign)
+    for number, name in ((speed_limit.ALWAYS, "always"), (speed_limit.WHEN_IT_CHANGES, "when it changes"), (42, "never"), (speed_limit.NEVER, "never")):
+      ui_state.params.put("SpeedLimitSign", number, block=True)
+      page.show_event()
+      assert page._sign.value == name
+    page._set_sign("always")
+    assert state.speed_limit_sign == speed_limit.ALWAYS
 
   def test_lane_colors(self):
     model = ModelRenderer()
@@ -271,6 +283,52 @@ class TestScreens(OpenpilotTestCase):
       for prob in (0.0, 0.4, 1.0):
         assert 0 <= model._get_ll_color(prob, True, True).a <= 255
     self.draw(model)
+
+  def test_the_sign_on_the_road_view(self):
+    self.addCleanup(setattr, state, "speed_limit_sign", state.speed_limit_sign)
+    sm, now = ui_state.sm, [100.0]
+    before = {k: (sm.data[k], sm.recv_frame[k], sm.alive[k]) for k in ("astralpilotMap", "selfdriveState", "carState")}
+
+    def put_back():
+      for k, (data, frame, alive) in before.items():
+        sm.data[k], sm.recv_frame[k], sm.alive[k] = data, frame, alive
+    self.addCleanup(put_back)
+    self.addCleanup(setattr, ui_state, "_started_frame", ui_state._started_frame)
+    ui_state._started_frame = -1
+
+    def tell(service: str, **values):
+      msg = messaging.new_message(service)
+      for k, v in values.items():
+        setattr(getattr(msg, service), k, v)
+      sm.data[service], sm.recv_frame[service], sm.alive[service] = getattr(msg.as_reader(), service), max(sm.frame, 0), True
+
+    def sign_after(t: float) -> float:
+      for _ in range(round(t * 20)):  # the filters go on as at 60 frames a second
+        now[0] += 0.05
+        self.draw(hud, frames=1)
+      return hud._speed_limit_sign._alpha.x
+
+    state.speed_limit_sign = speed_limit.ALWAYS
+    hud = HudRenderer()
+    with mock.patch.object(rl, "get_time", lambda: now[0]):
+      tell("astralpilotMap", speedLimit=35 * 0.44704)
+      tell("carState", vCruiseCluster=50.0)
+      tell("selfdriveState", enabled=True, personality="standard")
+      assert sign_after(3) > 0.95 and hud._speed_limit_sign.limit == 35
+      hud.set_can_draw_top_icons(False)
+      assert sign_after(2) < 0.1, "an alert is there"
+      hud.set_can_draw_top_icons(True)
+      assert sign_after(2) > 0.9
+      tell("selfdriveState", enabled=True, personality="relaxed")
+      assert sign_after(1.5) < 0.1, "the personality's name reaches under it"
+      tell("carState", vCruiseCluster=255.0)
+      tell("selfdriveState", enabled=False, personality="relaxed")
+      assert sign_after(2.5) > 0.95, "cruise went off while the name was there"
+      tell("carState", vCruiseCluster=50.0)
+      tell("selfdriveState", enabled=True, personality="relaxed")
+      assert sign_after(3) > 0.95
+      tell("selfdriveState", enabled=True, personality="aggressive")
+      assert sign_after(1.5) < 0.1 and sign_after(4.5) > 0.95
 
   def test_road_in_color(self):
     self.addCleanup(setattr, state, "road_view_color", state.road_view_color)

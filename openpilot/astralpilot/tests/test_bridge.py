@@ -607,7 +607,7 @@ class TestLink(BridgeTest):
     assert wanted(False, self.params, None)
 
   def test_it_steps_back_before_it_loads_anything(self):
-    code = "import os, sys, openpilot.astralpilot.bridge.__main__ as m; m.step_back(); " + \
+    code = "import os, sys, openpilot.astralpilot.background as m; m.step_back(); " + \
            "print(os.nice(0), open('/proc/self/oom_score_adj').read().strip(), any('capnp' in x for x in sys.modules))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
     assert int(out[0]) >= 10 and out[1:] == ["800", "False"]
@@ -651,16 +651,17 @@ class TestSettings(BridgeTest):
   def test_a_car_whose_speed_openpilot_controls(self):
     device = self.device(controls_speed=True)
     assert self.values(device)["LongitudinalPersonality"] == "standard"
+    assert self.values(device)["PathColors"] is True and "PathColors" not in self.values(self.device())
     assert settings.change(device, {"LongitudinalPersonality": "relaxed"}) is None and self.params.get("LongitudinalPersonality") == 2
     assert not this_device(self.params).controls_speed  # no car seen yet
 
   def test_the_steerings_settings(self):
-    names = {"SteeringWithoutCruise", "BlinkerPausesSteering"}
+    names = {"LaneCentering", "SteeringWithoutCruise", "BlinkerPausesSteering"}
     assert not names & set(self.values(self.device(controls_speed=True)))
     device = self.device(own_driving=True)
     assert names <= set(self.values(device)) and self.values(device)["SteeringWithoutCruise"] is False
     self.params.put_bool("IsOffroad", False, block=True)
-    for change in ({"BlinkerPausesSteering": False}, {"SteeringWithoutCruise": True}):
+    for change in ({"BlinkerPausesSteering": False}, {"SteeringWithoutCruise": True}, {"LaneCentering": True}):
       assert settings.change(device, change) == ONLY_OFF, "nobody changes how the car steers under the driver"
     self.params.put_bool("IsOffroad", True, block=True)
     assert settings.change(device, {"SteeringWithoutCruise": True, "BlinkerPausesSteering": False}) is None

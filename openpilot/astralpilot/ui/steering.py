@@ -1,4 +1,4 @@
-"""The steering on the screen: whether the wheel is lit, a tap on it, and its two settings. For the cars openpilot/astralpilot/driving is made for.
+"""The steering on the screen: whether the wheel is lit, a tap on it, and its settings. For the cars openpilot/astralpilot/driving is made for.
 
 Cruise and steering can be on without each other there. The wheel on the left is lit while openpilot steers, and the distance above it while it has gas and
 brakes. While only one of the two is on, the lane lines are white, as comma has them while the driver presses the gas, and while openpilot only steers so is
@@ -87,8 +87,10 @@ def steering_settings() -> dict[str, BigParamControl]:
                                       "Tap the wheel on the comma to switch only the steering, also with cruise on.")
   blinker = BigParamControl("pause steering with the blinker", "BlinkerPausesSteering",
                             description="Let go of the wheel while one blinker is on under 25 mph (40 km/h).")
+  centering = BigParamControl("lane centering", "LaneCentering",
+                              description="Keep to the middle of the lane, and off its lines.\nOff, the driving model picks its own place in the lane.")
   # the panda and card learn it at the start. A restart of them in the middle of a drive would leave the car with a cruise fault until the next one
   apart.set_enabled(ui_state.is_offroad)
-  for control in (apart, blinker):
+  for control in (centering, apart, blinker):
     control.set_visible(fits_this_car)
-  return {"SteeringWithoutCruise": apart, "BlinkerPausesSteering": blinker}
+  return {"LaneCentering": centering, "SteeringWithoutCruise": apart, "BlinkerPausesSteering": blinker}

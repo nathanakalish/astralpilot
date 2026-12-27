@@ -12,8 +12,8 @@ from pathlib import Path
 
 from openpilot.astralpilot.bridge.client import Bridge, Full, NotPaired, Pairing, Unreachable, parse_code
 from openpilot.astralpilot.bridge.requests import Requests
+from openpilot.astralpilot.metering import Metering
 from openpilot.astralpilot.version import VERSION
-from openpilot.cereal import log
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
@@ -34,26 +34,6 @@ MODELS = {"mici": "comma 4", "tizi": "comma 3X", "tici": "comma 3"}
 def hardware_id(serial: str) -> str:
   """Tells the bridge that it is the same device as before, not which one it is"""
   return hashlib.sha256(f"astralpilot bridge {serial}".encode()).hexdigest()[:32]
-
-
-class Metering:
-  """Whether the connection is metered at this moment. NetworkMetered follows a change only after up to 10 s, and until then says no. The network type is quick
-  to ask for, the rest isn't: on Wi-Fi it means reading files as root"""
-  AGAIN = 10  # s
-
-  def __init__(self, clock: Callable[[], float]):
-    self.clock = clock
-    self.type: object = None
-    self.metered, self.asked = True, 0.0
-
-  def __call__(self) -> bool:
-    now, network_type = self.clock(), HARDWARE.get_network_type()
-    if network_type == log.DeviceState.NetworkType.none:
-      self.type = None
-      return True
-    if network_type != self.type or now - self.asked > self.AGAIN:
-      self.type, self.asked, self.metered = network_type, now, HARDWARE.get_network_metered(network_type)
-    return self.metered
 
 
 class Link:

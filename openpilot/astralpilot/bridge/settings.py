@@ -46,7 +46,7 @@ class Setting:
 
   def value(self, params: Params) -> bool | str:
     if not self.options:
-      return params.get_bool(self.key)
+      return bool(params.get(self.key, return_default=True))
     number = params.get(self.key, return_default=True)
     return self.options[number if isinstance(number, int) and 0 <= number < len(self.options) else -1]
 
@@ -76,6 +76,9 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     Setting("AlphaLongitudinalEnabled", "alpha longitudinal",
             "Use alpha Astralpilot longitudinal control instead of stock ACC. This may disable Automatic Emergency Braking (AEB).", only_here=True,
             shown=lambda d: d.could_control_speed),
+    Setting("LaneCentering", "lane centering",
+            "Keep to the middle of the lane, and off its lines.\nOff, the driving model picks its own place in the lane.",
+            only_off=True, shown=lambda d: d.own_driving),
     Setting("SteeringWithoutCruise", "steering without cruise",
             "Keep steering after you brake. The main switch turns it on and off.\n" +
             "Tap the wheel on the comma to switch only the steering, also with cruise on.", only_off=True, shown=lambda d: d.own_driving),
@@ -93,6 +96,11 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
             "Orange and red mean the same in both.",
             options=("standard", "pleiades")),
     Setting("RoadViewColor", "road in color", "Keep the camera picture in color while Astralpilot drives."),
+    Setting("PathColors", "path colors", "Amber where Astralpilot means to slow down, and red while it brakes hard or for a stop.",
+            shown=lambda d: d.controls_speed),
+    Setting("SpeedLimitSign", "speed limit sign",
+            "The speed limit of the road you are on, from OpenStreetMap. In the USA only.\n" +
+            "The map of your area is downloaded, a few megabytes a month.", options=("never", "when it changes", "always")),
     Setting("IsMetric", "use metric units", ""),
   )),
   ("Recording", (
