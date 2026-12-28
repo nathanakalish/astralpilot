@@ -2,6 +2,7 @@
 import numpy as np
 import raylib_nb as rl
 
+from openpilot.astralpilot.ui.shade import shade
 from openpilot.astralpilot.ui.star import texture_from_pixels
 from openpilot.system.ui.lib.application import gui_app
 
@@ -12,6 +13,7 @@ CLUSTER = ((56.87, 24.10, 2.87), (57.29, 24.05, 3.63), (56.22, 24.11, 3.70), (56
 CLUSTER_CENTER, CLUSTER_AT, CLUSTER_SCALE = (56.75, 24.2), (418.0, 168.0), 176.0  # degrees, px, px a degree
 TWINKLERS = 26
 METEOR_EVERY, METEOR_T = 17.0, 0.9  # s
+TWINKLE = shade((215, 238, 255))
 
 
 def _cluster() -> list[tuple[float, float, float]]:
@@ -31,7 +33,7 @@ def make_sky(scale: float = 1.0) -> np.ndarray:
   w, h = round(WIDTH * scale), round(HEIGHT * scale)
   yy, xx = (np.mgrid[:h, :w].astype(np.float32) + 0.5) / scale
   t = ((xx * WIDTH + yy * HEIGHT) / (WIDTH**2 + HEIGHT**2))[..., None]
-  sky = np.array([2, 6, 14], dtype=np.float32) * (1 - t) + np.array([6, 36, 72], dtype=np.float32) * t
+  sky = np.array(shade((2, 6, 14)), dtype=np.float32) * (1 - t) + np.array(shade((6, 36, 72)), dtype=np.float32) * t
 
   def paint(x, y, r, color, alpha):
     x0, x1, y0, y1 = (int(np.clip(v * scale, 0, n)) for v, n in ((x - r, w), (x + r + 1, w), (y - r, h), (y + r + 1, h)))
@@ -56,8 +58,8 @@ def make_sky(scale: float = 1.0) -> np.ndarray:
   stars = _cluster()
   for x, y, m in stars:  # the dust they light up
     if m < 4.4:
-      glow(x, y, 76, (47, 141, 255), 0.3)
-      glow(x + 9, y + 5, 46, (124, 196, 255), 0.2)
+      glow(x, y, 76, shade((47, 141, 255)), 0.3)
+      glow(x + 9, y + 5, 46, shade((124, 196, 255)), 0.2)
   s = np.linspace(0, 1, 64)
   bezier = np.stack(((1 - s)**3, 3 * s * (1 - s)**2, 3 * s**2 * (1 - s), s**3), axis=1)
   x0, y0 = round(300 * scale), round(84 * scale)
@@ -65,15 +67,15 @@ def make_sky(scale: float = 1.0) -> np.ndarray:
   for i in range(5):  # and its wisps
     y = np.interp(px, bezier @ np.array([300, 370, 450, WIDTH]), bezier @ np.array([114 + i * 25, 94 + i * 25, 146 + i * 21, 108 + i * 25]))
     a = 0.075 * np.interp(px, [300, 410, WIDTH], [0.0, 1.0, 0.0]) * np.exp(-((py - y) / 5.5)**2)
-    part += (np.array([140, 205, 255], dtype=np.float32) - part) * a[..., None].astype(np.float32)
+    part += (np.array(shade((140, 205, 255)), dtype=np.float32) - part) * a[..., None].astype(np.float32)
   for x, y, r, _, a in _field()[TWINKLERS:]:
-    disc(x, y, r, (207, 234, 255), a)
+    disc(x, y, r, shade((207, 234, 255)), a)
   for x, y, m in stars:
     r = (6.6 - m) * 1.25
-    glow(x, y, r * 4.6, (168, 220, 255), 0.85)
+    glow(x, y, r * 4.6, shade((168, 220, 255)), 0.85)
     disc(x, y, r * 0.72, (255, 255, 255))
     if m < 4.4:
-      rays(x, y, r * 3.1, (220, 242, 255), 0.75)
+      rays(x, y, r * 3.1, shade((220, 242, 255)), 0.75)
   rgba = np.full((h, w, 4), 255, dtype=np.uint8)
   # a little noise, or the slow gradients show as steps
   rgba[..., :3] = np.clip(sky + np.random.default_rng(1).random((h, w, 1)), 0, 255)
@@ -96,7 +98,7 @@ class Sky:
     rl.unload_texture(self._star)
 
   def _draw_star(self, x: float, y: float, size: float, alpha: float) -> None:
-    rl.draw_texture_ex(self._star, rl.Vector2(x - self.STAR * size / 2, y - self.STAR * size / 2), 0.0, size, rl.Color(215, 238, 255, round(255 * alpha)))
+    rl.draw_texture_ex(self._star, rl.Vector2(x - self.STAR * size / 2, y - self.STAR * size / 2), 0.0, size, rl.Color(*TWINKLE, round(255 * alpha)))
 
   def draw(self, rect: rl.Rectangle) -> None:
     rl.draw_texture_ex(self._picture, rl.Vector2(rect.x, rect.y), 0.0, 1.0, rl.WHITE)

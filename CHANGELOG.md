@@ -7,7 +7,7 @@ Astralpilot 0.1 (2026-12-26)
 * Match the speedometer: the set speed goes by the car's own speedometer, which shows 1% less than the wheels, and so does the speed on the screen. Off until you switch it on
 * Steering without cruise: it stays on after you brake, and a tap on the wheel on the screen switches only the steering. Off until you switch it on
 * A name, a star and a version of its own
-* Pleiades, a theme for the comma four: a star cluster behind the home screen, and blue in place of green while driving
+* Pleiades, a theme for the comma four: a star cluster behind the home screen, and its color, between blue and purple, in place of green while driving
 * The road stays in color while Astralpilot drives
 * Path colors on the comma four, for cars whose gas and brakes Astralpilot controls: amber where it means to slow down, red while it brakes hard or for a stop, white while you have the gas
 * A speed limit sign on the comma four, with the limits from OpenStreetMap, in the USA only: never, when it changes, or always. Never until you choose

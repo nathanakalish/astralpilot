@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 import raylib_nb as rl
 
+from openpilot.astralpilot.ui.shade import shade
 from openpilot.astralpilot.ui.state import state
 from openpilot.selfdrive.ui.mici.onroad.status import lerp_color
 from openpilot.system.ui.lib.application import gui_app
@@ -29,10 +30,15 @@ class Theme:
   text: rl.Color  # what is gray on the home screen
 
 
+def _shaded(r: int, g: int, b: int) -> rl.Color:
+  return rl.Color(*shade((r, g, b)), 255)
+
+
 THEMES = {
-  PLEIADES: Theme(engaged=rl.Color(88, 199, 255, 255), lane=rl.Color(98, 204, 255, 255), haze=0.2, edge=rl.Color(190, 226, 255, 255),
-                  path_near=(47, 141, 255), path_far=(155, 225, 255), ball=(rl.Color(200, 241, 255, 255), rl.Color(58, 162, 255, 255)),
-                  title=(rl.Color(255, 255, 255, 255), rl.Color(127, 201, 255, 255)), text=rl.Color(158, 172, 196, 255)),
+  # the blues of the star cluster, all turned by shade.PURPLE
+  PLEIADES: Theme(engaged=_shaded(88, 199, 255), lane=_shaded(98, 204, 255), haze=0.2, edge=_shaded(190, 226, 255),
+                  path_near=shade((47, 141, 255)), path_far=shade((155, 225, 255)), ball=(_shaded(200, 241, 255), _shaded(58, 162, 255)),
+                  title=(rl.Color(255, 255, 255, 255), _shaded(127, 201, 255)), text=_shaded(158, 172, 196)),
 }
 
 
@@ -42,7 +48,7 @@ def get_theme() -> Theme | None:
 
 
 def to_warning(color: rl.Color, warning: rl.Color, f: float) -> rl.Color:
-  """From a theme's color to orange or yellow over white: straight there blue turns green or gray."""
+  """From a theme's color to orange or yellow over white: straight there blue turns green or gray, and purple pink."""
   white = rl.Color(255, 255, 255, warning.a)
   return lerp_color(color, white, max(f, 0.0) / 0.25) if f < 0.25 else lerp_color(white, warning, min((f - 0.25) / 0.75, 1.0))
 

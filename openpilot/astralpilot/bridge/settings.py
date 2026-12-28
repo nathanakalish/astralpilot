@@ -95,7 +95,7 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
   )),
   ("Screen", (
     Setting("ScreenTheme", "theme",
-            "Pleiades: a star cluster behind the home screen, and blue in place of green while driving.\n" +
+            "Pleiades: a star cluster behind the home screen, and its color in place of green while driving.\n" +
             "Orange and red mean the same in both.",
             options=("standard", "pleiades")),
     Setting("RoadViewColor", "road in color", "Keep the camera picture in color while Astralpilot drives."),

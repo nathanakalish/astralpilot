@@ -18,7 +18,7 @@ class AstralpilotLayout(NavScroller):
   def __init__(self):
     super().__init__()
     self._theme = BigMultiToggle("theme", THEME_NAMES, select_callback=self._set_theme,
-                                 description="Pleiades: a star cluster behind the home screen, and blue in place of green while driving.\n" +
+                                 description="Pleiades: a star cluster behind the home screen, and its color in place of green while driving.\n" +
                                              "Orange and red mean the same in both.")
     self._color_road = BigParamControl("road in color", "RoadViewColor", description="Keep the camera picture in color while Astralpilot drives.")
     self._path_colors = BigParamControl("path colors", "PathColors",

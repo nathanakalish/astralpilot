@@ -106,9 +106,9 @@ class TestColors(OpenpilotTestCase):
     assert rgba(start)[:3] == rgba(end)[:3] == rgba(t.lane)[:3]
     assert rgba(theme.torque_bar_colors(t, 0.2, 0.0, 1.0)[0])[:3] == (255, 255, 255)  # not engaged
 
-  def test_path_is_blue(self):
+  def test_path_is_blue_or_purple(self):
     for c in theme.path_gradient(theme.THEMES[theme.PLEIADES]).colors:
-      assert c.b > c.g > c.r
+      assert c.b > max(c.g, c.r)
 
 
 class TestScreens(OpenpilotTestCase):
