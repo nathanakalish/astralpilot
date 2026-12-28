@@ -145,13 +145,15 @@ class TestSteering(OpenpilotTestCase):
       assert drawn[-1] == "comma's", "its colors say what the gas and brakes do"
 
   def test_settings(self):
-    ui_state.CP = None
+    ui_state.CP, ui_state.has_longitudinal_control = None, True
     controls = steering_settings()
     assert not any(c.is_visible for c in controls.values())
     for fingerprint, shown in (("TOYOTA_RAV4_TSS2", False), ("SUBARU_IMPREZA_2020", True)):
       ui_state.CP = car.CarParams.new_message(carFingerprint=fingerprint).as_reader()
-      assert [c.is_visible for c in controls.values()] == [shown] * 3
-    centering, apart, blinker = controls.values()
+      assert [c.is_visible for c in controls.values()] == [shown] * 4
+    centering, apart, blinker, speedometer = controls.values()
+    ui_state.has_longitudinal_control = False
+    assert not speedometer.is_visible and blinker.is_visible, "then the car's own cruise goes by it anyway"
     assert not apart.enabled and blinker.enabled and centering.enabled, "the panda and card learn it as the car starts"
     ui_state.started = False
     assert apart.enabled

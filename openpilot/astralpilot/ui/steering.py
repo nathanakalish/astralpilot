@@ -89,8 +89,12 @@ def steering_settings() -> dict[str, BigParamControl]:
                             description="Let go of the wheel while one blinker is on under 25 mph (40 km/h).")
   centering = BigParamControl("lane centering", "LaneCentering",
                               description="Keep to the middle of the lane, and off its lines.\nOff, the driving model picks its own place in the lane.")
+  speedometer = BigParamControl("match the speedometer", "MatchSpeedometer",
+                                description="Drive the set speed by your car's own speedometer, which shows 1% less than the wheels.\n" +
+                                            "The speed on the comma is the speedometer's too.")
+  speedometer.set_visible(lambda: fits_this_car() and ui_state.has_longitudinal_control)
   # the panda and card learn it at the start. A restart of them in the middle of a drive would leave the car with a cruise fault until the next one
   apart.set_enabled(ui_state.is_offroad)
   for control in (centering, apart, blinker):
     control.set_visible(fits_this_car)
-  return {"LaneCentering": centering, "SteeringWithoutCruise": apart, "BlinkerPausesSteering": blinker}
+  return {"LaneCentering": centering, "SteeringWithoutCruise": apart, "BlinkerPausesSteering": blinker, "MatchSpeedometer": speedometer}

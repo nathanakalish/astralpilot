@@ -720,6 +720,8 @@ class TestSettings(BridgeTest):
     self.params.put_bool("IsOffroad", True, block=True)
     assert settings.change(device, {"SteeringWithoutCruise": True, "BlinkerPausesSteering": False}) is None
     assert self.params.get_bool("SteeringWithoutCruise") and not self.params.get_bool("BlinkerPausesSteering")
+    assert "MatchSpeedometer" not in self.values(device) and "MatchSpeedometer" not in self.values(self.device(controls_speed=True))
+    assert self.values(self.device(own_driving=True, controls_speed=True))["MatchSpeedometer"] is False
 
   def test_who_brakes_is_decided_on_the_device(self):
     assert "AlphaLongitudinalEnabled" not in self.values(self.device())

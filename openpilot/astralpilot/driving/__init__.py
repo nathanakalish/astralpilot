@@ -9,6 +9,7 @@ other car the answer is comma's own. tests/test_other_cars.py holds them to it. 
   lane_change.py   one lane change per signal
   lane_center.py   keeps the car in the middle of its lane
   turn_limit.py    tells the driver when a turn is too tight for the power steering
+  dash_speed.py    cruise by the car's own speedometer
   steering.py      steering that stays on without cruise, and that can be switched off with it
 """
 from openpilot.common.params import Params
@@ -60,6 +61,14 @@ def lane_centering(CP):
     return None
   from openpilot.astralpilot.driving.lane_center import LaneCenter
   return LaneCenter()
+
+
+def speedometer(CP):
+  """None for other cars: theirs may show what the wheels say"""
+  if not (is_ours(CP) and CP.openpilotLongitudinalControl):
+    return None
+  from openpilot.astralpilot.driving.dash_speed import Speedometer
+  return Speedometer()
 
 
 def set_safety_param(CP, params: Params) -> None:

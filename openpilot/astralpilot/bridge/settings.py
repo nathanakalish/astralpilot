@@ -84,6 +84,9 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
             "Tap the wheel on the comma to switch only the steering, also with cruise on.", only_off=True, shown=lambda d: d.own_driving),
     Setting("BlinkerPausesSteering", "pause steering with the blinker", "Let go of the wheel while one blinker is on under 25 mph (40 km/h).",
             only_off=True, shown=lambda d: d.own_driving),
+    Setting("MatchSpeedometer", "match the speedometer",
+            "Drive the set speed by your car's own speedometer, which shows 1% less than the wheels.\n" +
+            "The speed on the comma is the speedometer's too.", only_off=True, shown=lambda d: d.own_driving and d.controls_speed),
     Setting("AlwaysOnDM", "always-on driver monitor", "Monitor the driver even when Astralpilot is not engaged.", lock="AlwaysOnDMLock"),
     Setting("IsLdwEnabled", "lane departure warnings",
             "Warn when you drift across a detected lane line.\nOnly above 31 mph (50 km/h), with no turn signal."),

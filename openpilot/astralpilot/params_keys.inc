@@ -9,6 +9,7 @@
     {"MapRegions", {PERSISTENT, JSON}},
     {"MapState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"MapsOverCellular", {PERSISTENT, BOOL}},
+    {"MatchSpeedometer", {PERSISTENT, BOOL, "0"}},
     {"PathColors", {PERSISTENT, BOOL, "1"}},
     {"RoadViewColor", {PERSISTENT, BOOL, "1"}},
     {"ScreenTheme", {PERSISTENT, INT, "1"}},  // 0: standard, 1: Pleiades

@@ -42,7 +42,7 @@ class TestOtherCars(OpenpilotTestCase):
       assert not driving.is_ours(CP)
       assert type(driving.long_control(CP)) is commas_long.LongControl
       assert type(driving.desire_helper(CP)) is commas_desire.DesireHelper
-      assert type(selfdrive(CP)) is CommasSelfdrive and driving.lane_centering(CP) is None
+      assert type(selfdrive(CP)) is CommasSelfdrive and driving.lane_centering(CP) is None and driving.speedometer(CP) is None
       driving.set_safety_param(CP, Params())
       assert CP.safetyConfigs[0].safetyParam == 0
     for fingerprint in OTHERS[::40]:
@@ -99,6 +99,8 @@ class TestHooks(OpenpilotTestCase):
   def test_all_there(self):
     for path, line in (("selfdrive/controls/plannerd.py", "driving.longitudinal_planner(CP)"),
                        ("selfdrive/controls/controlsd.py", "driving.long_control(self.CP)"),
+                       ("selfdrive/car/card.py", "self.speedometer = driving.speedometer(self.CP)"), ("selfdrive/car/card.py", "self.speedometer.update(CS)"),
+                       ("selfdrive/car/card.py", "self.speedometer.read_params(self.params)"),
                        ("selfdrive/controls/controlsd.py", "self.LaC = driving.torque_control(self.CP, self.CI, DT_CTRL)"),
                        ("selfdrive/controls/controlsd.py", "CC.latActive = driving.is_steering(self.CP, self.sm) and"),
                        ("selfdrive/controls/controlsd.py", "new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive)"),
