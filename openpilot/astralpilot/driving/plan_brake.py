@@ -21,7 +21,9 @@ STEADY_T = 0.5  # s
 STEADY_SHARE = 0.8  # of the frames of that have a stop
 STEADY_SPREAD = 6.0  # m, between the 15th and 85th percentile of them
 LEAD_PROB = 0.5  # a car ahead is the MPC's; its stops are planned with room
-PAST_SPOT = -0.5  # m. Drivers stand about 1 m past the planned place; the soft end of a stop (soft_stop.py) takes the rest of that
+# m. Drivers stand 0.5-1 m past the planned place, the first one under STOP_V. With -0.5 here the car stood 0.6-1.2 m short of where the plan ends, too far back
+# from the line. The soft end of a stop (soft_stop.py) takes a little more
+PAST_SPOT = 0.25
 MIN_ROOM = 0.7  # m
 MIN_SPEED = 0.6  # m/s. Under 1 MIN_ROOM lets the braking fade; cutting it off there would be felt
 MODEL_BRAKE_BP = [-0.3, -0.1]  # m/s^2 the model asks for: all, none. Not where it merely lets the car roll out

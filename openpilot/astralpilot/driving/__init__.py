@@ -5,6 +5,7 @@ other car the answer is comma's own. tests/test_other_cars.py holds them to it. 
 
   planner.py       follows, stops and pulls away. The list of its helpers is at the top of the file
   longcontrol.py   from the planner's request to the acceleration asked of the car
+  steer_control.py from the turn it wants to the torque on the wheel
   lane_change.py   one lane change per signal
   lane_center.py   keeps the car in the middle of its lane
   turn_limit.py    tells the driver when a turn is too tight for the power steering
@@ -35,6 +36,14 @@ def long_control(CP):
   else:
     from openpilot.selfdrive.controls.lib.longcontrol import LongControl
   return LongControl(CP)
+
+
+def torque_control(CP, CI, dt):
+  if is_ours(CP):
+    from openpilot.astralpilot.driving.steer_control import SteerControl as LatControl
+  else:
+    from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque as LatControl
+  return LatControl(CP, CI, dt)
 
 
 def desire_helper(CP):

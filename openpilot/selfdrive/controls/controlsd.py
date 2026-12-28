@@ -61,7 +61,7 @@ class Controls:
     elif self.CP.lateralTuning.which() == 'pid':
       self.LaC = LatControlPID(self.CP, self.CI, DT_CTRL)
     elif self.CP.lateralTuning.which() == 'torque':
-      self.LaC = LatControlTorque(self.CP, self.CI, DT_CTRL)
+      self.LaC = driving.torque_control(self.CP, self.CI, DT_CTRL)
 
   def update(self):
     self.sm.update(15)

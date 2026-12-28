@@ -7,16 +7,19 @@ import subprocess
 from types import SimpleNamespace as NS
 
 from openpilot.cereal import log, messaging
+from opendbc.car import gen_empty_fingerprint
+from opendbc.car.car_helpers import interfaces
 from opendbc.car.structs import car
 from opendbc.car.subaru.values import CAR as SUBARU, SubaruSafetyFlags
 from opendbc.car.values import PLATFORMS
 from openpilot.astralpilot import driving
-from openpilot.astralpilot.driving import lane_center, lane_change, longcontrol, planner
+from openpilot.astralpilot.driving import lane_center, lane_change, longcontrol, planner, steer_control
 from openpilot.astralpilot.driving.selfdrive import CommasSelfdrive, Selfdrive, selfdrive
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.controls.lib import desire_helper as commas_desire, longcontrol as commas_long, longitudinal_planner as commas_planner
+from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 
 OTHERS = [p for p in PLATFORMS if p != SUBARU.SUBARU_IMPREZA_2020]
 
@@ -44,6 +47,13 @@ class TestOtherCars(OpenpilotTestCase):
       assert CP.safetyConfigs[0].safetyParam == 0
     for fingerprint in OTHERS[::40]:
       assert type(driving.longitudinal_planner(params_for(fingerprint))) is commas_planner.LongitudinalPlanner
+
+  def test_the_torque_on_the_wheel(self):
+    for fingerprint, theirs in (("TOYOTA_RAV4_TSS2", LatControlTorque), ("HYUNDAI_IONIQ_5", LatControlTorque),
+                                (SUBARU.SUBARU_IMPREZA_2020, steer_control.SteerControl)):
+      interface = interfaces[fingerprint]
+      CP = interface.get_params(fingerprint, gen_empty_fingerprint(), [], alpha_long=False, is_release=False, docs=False)
+      assert CP.lateralTuning.which() == "torque" and type(driving.torque_control(CP.as_reader(), interface(CP), 0.01)) is theirs
 
   def test_ours(self):
     CP = params_for(SUBARU.SUBARU_IMPREZA_2020)
@@ -89,6 +99,7 @@ class TestHooks(OpenpilotTestCase):
   def test_all_there(self):
     for path, line in (("selfdrive/controls/plannerd.py", "driving.longitudinal_planner(CP)"),
                        ("selfdrive/controls/controlsd.py", "driving.long_control(self.CP)"),
+                       ("selfdrive/controls/controlsd.py", "self.LaC = driving.torque_control(self.CP, self.CI, DT_CTRL)"),
                        ("selfdrive/controls/controlsd.py", "CC.latActive = driving.is_steering(self.CP, self.sm) and"),
                        ("selfdrive/controls/controlsd.py", "new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive)"),
                        ("selfdrive/controls/controlsd.py", "'astralpilotState'], poll='selfdriveState')"),
