@@ -2,6 +2,7 @@ import os
 import signal
 import time
 from importlib import import_module
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -14,7 +15,9 @@ from openpilot.common.test import OpenpilotTestCase
 os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
 from openpilot.astralpilot.bridge import settings as bridge_settings
-from openpilot.astralpilot.ui import bridge, speed_limit, theme
+from openpilot.astralpilot.maps.choice import chosen_regions
+from openpilot.astralpilot.maps.files import WHOLE
+from openpilot.astralpilot.ui import bridge, maps, speed_limit, theme
 from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
 from openpilot.astralpilot.ui.home import HomeLayout
 from openpilot.astralpilot.ui.onroad import ModelRenderer
@@ -46,13 +49,14 @@ class TestState(OpenpilotTestCase):
   def test_defaults_and_changes(self):
     s, params = State(), Params()
     s.update(params)
-    assert (s.screen_theme, s.road_view_color, s.path_colors, s.speed_limit_sign) == (theme.PLEIADES, True, True, speed_limit.NEVER)
+    assert (s.screen_theme, s.road_view_color, s.path_colors, s.speed_limit_sign, s.street_name) == (theme.PLEIADES, True, True, speed_limit.NEVER, False)
     params.put("ScreenTheme", theme.STANDARD, block=True)
     params.put_bool("RoadViewColor", False, block=True)
     params.put_bool("PathColors", False, block=True)
     params.put("SpeedLimitSign", speed_limit.ALWAYS, block=True)
+    params.put_bool("StreetName", True, block=True)
     s.update(params)
-    assert (s.screen_theme, s.road_view_color, s.path_colors, s.speed_limit_sign) == (theme.STANDARD, False, False, speed_limit.ALWAYS)
+    assert (s.screen_theme, s.road_view_color, s.path_colors, s.speed_limit_sign, s.street_name) == (theme.STANDARD, False, False, speed_limit.ALWAYS, True)
 
   def test_our_classes_are_in_use(self):
     # an update from comma could take a hook out without an error
@@ -62,7 +66,7 @@ class TestState(OpenpilotTestCase):
     onroad = "openpilot/selfdrive/ui/mici/onroad/"
     for path, line in ((onroad + "hud_renderer.py", "draw_wheel_glow("), (onroad + "hud_renderer.py", "engaged_color(WHEEL_GREEN)"),
                        (onroad + "torque_bar.py", "torque_bar_colors("), (onroad + "confidence_ball.py", "ball_colors("),
-                       (onroad + "hud_renderer.py", "self._speed_limit_sign.render(rect,"),
+                       (onroad + "hud_renderer.py", "self._speed_limit_sign.render(rect,"), (onroad + "hud_renderer.py", "self._street_name.render(rect,"),
                        (onroad + "cameraview.py", "state.road_view_color"), ("openpilot/selfdrive/ui/ui_state.py", "own_state.update("),
                        ("openpilot/system/ui/spinner.py", "star_texture("), ("openpilot/system/updated/updated.py", "read_version("),
                        ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc"),
@@ -284,8 +288,68 @@ class TestScreens(OpenpilotTestCase):
         assert 0 <= model._get_ll_color(prob, True, True).a <= 255
     self.draw(model)
 
+  def test_maps_page(self):
+    params, page = ui_state.params, maps.MapsLayout()
+    button = maps.MapsButton()
+    state_on_disk = mock.patch.object(maps.map_state.__globals__["files"], "DIR", Path("/nowhere"))
+    state_on_disk.start()
+    self.addCleanup(state_on_disk.stop)
+    page.show_event()
+    self.draw(page)
+    assert params.get_bool("MapList") and page._info.value == "Loading the list..." and not page._toggles, "opening the page fetches the list"
+    params.put("MapState", {"regions": [], "sizes": {}, "trouble": "offline"}, block=True)
+    page._refresh()
+    assert "needs a connection" in page._info.value
+
+    def look(**changes) -> str:
+      params.put("MapState", {"date": "2027-01-02", "whole": 400_000_000, "sizes": {"iowa": 8_000_000, "new-york": 20_000_000}, "size": 0, "here": 0,
+                              "trouble": "", "loading": False, "metered": False, **changes}, block=True)
+      page._refresh()
+      button._next_refresh = 0.0
+      self.draw(page)
+      self.draw(button)
+      return page._info.value
+
+    assert "Choose states" in look() and button.value == "around the car" and list(page._toggles) == [WHOLE, "iowa", "new-york"]
+    assert [t.value for t in page._toggles.values()] == ["400 MB", "8 MB", "20 MB"] and page._toggles["new-york"].text == "new york"
+    page._toggle("new-york", True)
+    assert chosen_regions(params) == ["new-york"] and page._toggles["new-york"]._checked and not page._toggles["iowa"]._checked
+    page._toggle(WHOLE, True)
+    assert page._toggles["iowa"]._checked and not page._toggles["iowa"].enabled, "it is part of the whole country"
+    page._toggle(WHOLE, False)
+    assert not page._toggles["iowa"]._checked and page._toggles["iowa"].enabled
+    assert "5 MB of 20 MB" in look(size=20_000_000, here=5_000_000) and button.value == "25% loaded" and not page._cellular.enabled
+    assert "waits for Wi-Fi" in look(size=20_000_000, here=5_000_000, metered=True) and button.value == "waits for wi-fi"
+    assert page._cellular.enabled and page._cellular.value == "15 MB to go"
+    page._use_cellular()
+    params.put_bool("MapsOverCellular", True, block=True)
+    assert "Loading" in look(size=20_000_000, here=5_000_000, metered=True) and not page._cellular.enabled
+    page._toggle("iowa", True)
+    assert not params.get_bool("MapsOverCellular"), "that was for new york, not for whatever comes next"
+    for trouble, words in (("full", "No space"), ("offline", "Waits for a connection"), ("failed", "Waits for a connection")):
+      assert words in look(size=28_000_000, here=5_000_000, trouble=trouble)
+    assert "All of it is here" in look(size=28_000_000, here=28_000_000) and button.value == "2 states"
+    page._toggle(WHOLE, True)
+    look(size=400_000_000, here=400_000_000)
+    assert button.value == "whole country"
+    assert chosen_regions(params) == ["new-york", "iowa", WHOLE] and page._toggles["iowa"]._checked and not page._toggles["iowa"].enabled
+    page._toggle(WHOLE, False)
+    assert chosen_regions(params) == ["new-york", "iowa"] and page._toggles["iowa"].enabled, "nobody took those off"
+
+  def test_the_maps_pages_words_fit(self):
+    page = maps.MapsLayout()
+    state = {"size": 2_600_000_000, "here": 1_500_000_000, "sizes": {"iowa": 1}}
+    words = [maps.details({}, [], False), maps.details({}, [], False, "offline"), maps.details(state, [], False)]
+    for more in ({}, {"metered": True}, {"trouble": "full"}, {"trouble": "failed"}, {"here": 2_600_000_000}):
+      words.append(maps.details({**state, **more}, ["iowa"], False))
+    for text in words:
+      page._info.set_value(text)
+      label = page._info._sub_label
+      assert label.get_content_height(int(page._info._rect.width - 2 * page._info.LABEL_HORIZONTAL_PADDING)) <= 2.2 * 36 * 1.2, text
+
   def test_the_sign_on_the_road_view(self):
     self.addCleanup(setattr, state, "speed_limit_sign", state.speed_limit_sign)
+    self.addCleanup(setattr, state, "street_name", state.street_name)
     sm, now = ui_state.sm, [100.0]
     before = {k: (sm.data[k], sm.recv_frame[k], sm.alive[k]) for k in ("astralpilotMap", "selfdriveState", "carState")}
 
@@ -308,15 +372,17 @@ class TestScreens(OpenpilotTestCase):
         self.draw(hud, frames=1)
       return hud._speed_limit_sign._alpha.x
 
-    state.speed_limit_sign = speed_limit.ALWAYS
-    hud = HudRenderer()
+    state.speed_limit_sign, state.street_name = speed_limit.ALWAYS, True
+    hud, names = HudRenderer(), []
+    self.enterContext(mock.patch.object(hud._street_name, "fit", lambda width: names.append(now[0]) or ("", 32)))
     with mock.patch.object(rl, "get_time", lambda: now[0]):
-      tell("astralpilotMap", speedLimit=35 * 0.44704)
+      tell("astralpilotMap", speedLimit=35 * 0.44704, roadName="Main Street")
       tell("carState", vCruiseCluster=50.0)
       tell("selfdriveState", enabled=True, personality="standard")
-      assert sign_after(3) > 0.95 and hud._speed_limit_sign.limit == 35
+      assert sign_after(6) > 0.95 and hud._speed_limit_sign.limit == 35
+      assert now[0] - names[-1] < 0.1 and min(names) > 102.0, "both, but the name only once the set speed is gone"
       hud.set_can_draw_top_icons(False)
-      assert sign_after(2) < 0.1, "an alert is there"
+      assert sign_after(2) < 0.1 and now[0] - names[-1] > 1.9, "an alert is there"
       hud.set_can_draw_top_icons(True)
       assert sign_after(2) > 0.9
       tell("selfdriveState", enabled=True, personality="relaxed")

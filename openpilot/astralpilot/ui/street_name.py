@@ -1,0 +1,101 @@
+"""The name of the street at the top of the road view, for a moment when it changes. Everything else there goes first: it is only for when there is room.
+The speed limit sign has a place of its own next to it (speed_limit.py). Where the name comes from: openpilot/astralpilot/maps."""
+import re
+import unicodedata
+
+import raylib_nb as rl
+
+from openpilot.astralpilot.ui import speed_limit
+from openpilot.astralpilot.ui.state import state
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
+
+SHOW_T = speed_limit.SHOW_T  # s: both often change together
+SETTLE_T = 1.0  # s a new name has to last
+FORGET_T = 60.0  # s without a name after which the same one counts as new
+
+MARGIN_LEFT, MARGIN_TOP = 17, 12
+GAP = 14  # px to the sign
+SIZES = (44, 38, 32)  # px, the largest that fits
+MIN_WIDTH = 160  # px. Next to the navigation there is no room
+
+# as on the signs. Only at the end of a name, or in front of it for the directions: there is a Street Road, and a North Avenue
+SHORT = {"Avenue": "Ave", "Boulevard": "Blvd", "Circle": "Cir", "Court": "Ct", "Drive": "Dr", "Expressway": "Expy", "Freeway": "Fwy", "Highway": "Hwy",
+         "Lane": "Ln", "Parkway": "Pkwy", "Place": "Pl", "Road": "Rd", "Square": "Sq", "Street": "St", "Terrace": "Ter", "Trail": "Trl", "Turnpike": "Tpke"}
+WAYS = {"North": "N", "South": "S", "East": "E", "West": "W", "Northeast": "NE", "Northwest": "NW", "Southeast": "SE", "Southwest": "SW"}
+
+
+def shorten(name: str) -> str:
+  """Northeast 45th Street -> NE 45th St"""
+  words = name.split()
+  after = words.pop() if len(words) > 2 and words[-1] in WAYS else None  # 1st Avenue South
+  before = words.pop(0) if len(words) > 2 and words[0] in WAYS else None
+  if len(words) > 1 and words[-1] in SHORT:
+    words[-1] = SHORT[words[-1]]
+  return " ".join([*([WAYS[before]] if before else []), *words, *([WAYS[after]] if after else [])])
+
+
+def readable(name: str) -> str:
+  """In letters the screen has: it would show a question mark for each of the others. Kūhiō Highway -> Kuhio Highway"""
+  name = re.sub("[ʻʼ‘’]", "'", name)
+  return "".join(c if c in gui_app.font_chars else "".join(p for p in unicodedata.normalize("NFKD", c) if p in gui_app.font_chars) for c in name)
+
+
+class StreetName:
+  def __init__(self):
+    self._font = gui_app.font(FontWeight.SEMI_BOLD)
+    self._alpha = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
+    self.reset()
+
+  def reset(self) -> None:
+    self.name = ""  # as shown
+    self._shown_since = -SHOW_T
+    self._candidate = ""
+    self._candidate_since = 0.0
+    self._known_at = 0.0
+    self._last: float | None = None
+
+  @staticmethod
+  def _read() -> str:
+    if not ui_state.received_since_started('astralpilotMap') or not ui_state.sm.alive['astralpilotMap']:
+      return ""
+    return shorten(readable(ui_state.sm['astralpilotMap'].roadName[:80]))
+
+  def update(self, now: float, can_draw: bool = True) -> bool:
+    """Whether it should be there"""
+    if not can_draw and self._last is not None and now - self._shown_since < SHOW_T:
+      self._shown_since += now - self._last  # the time something hides it doesn't count
+    self._last = now
+    name = self._read()
+    if name != self._candidate:
+      self._candidate, self._candidate_since = name, now
+    if name:
+      if name == self.name:
+        self._known_at = now
+      elif now - self._candidate_since >= SETTLE_T:
+        self.name, self._shown_since, self._known_at = name, now, now
+    elif now - self._known_at > FORGET_T:
+      self.name = ""
+    return state.street_name and self.name != "" and now - self._shown_since < SHOW_T and now - self._known_at < speed_limit.GONE_T
+
+  def fit(self, width: float) -> tuple[str, int]:
+    """The text and its size"""
+    for size in SIZES:
+      if measure_text_cached(self._font, self.name, size).x <= width:
+        return self.name, size
+    text = self.name
+    while text and measure_text_cached(self._font, text + "...", SIZES[-1]).x > width:
+      text = text[:-1].rstrip()
+    return text + "...", SIZES[-1]
+
+  def render(self, rect: rl.Rectangle, can_draw: bool, draw_text) -> None:
+    """draw_text: the road view's own, with the shadow that makes it readable over the picture"""
+    width = rect.width - MARGIN_LEFT - speed_limit.MARGIN_RIGHT - speed_limit.WIDTH - GAP
+    can_draw = can_draw and width >= MIN_WIDTH
+    alpha = self._alpha.update(float(self.update(rl.get_time(), can_draw) and can_draw))
+    if not can_draw or alpha < 1e-2 or not self.name:  # what hides it takes its place at once
+      return
+    text, size = self.fit(width)
+    draw_text(self._font, text, rl.Vector2(rect.x + MARGIN_LEFT, rect.y + MARGIN_TOP), size, alpha, rect)

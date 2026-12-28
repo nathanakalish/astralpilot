@@ -145,8 +145,7 @@ class Matcher:
       name = "" if road < 0 else self.square.name(road)
       names[name] = names.get(name, 0.0) + share
     likely = max(names, key=lambda n: names[n])
-    if names[likely] > SURE or names.get(self.name, 0.0) < KEEP:
-      self.name = likely if names[likely] > SURE else ""
+    self.name = likely if names[likely] > SURE else ""
 
     shares: dict[int, float] = {}
     along = dict(zip(roads.tolist(), forward.tolist(), strict=True))

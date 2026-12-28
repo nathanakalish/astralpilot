@@ -15,9 +15,8 @@ import datetime
 import hashlib
 import json
 import re
-import shutil
+import subprocess
 import tempfile
-import urllib.request
 from collections import defaultdict
 from collections.abc import Generator
 from pathlib import Path
@@ -61,7 +60,7 @@ def read_one_way(tags) -> int:
 
 def read_name(tags, kind: str) -> str:
   """What the signs along the road say: a freeway's number, any other road's name"""
-  number = tags.get("ref", "").split(";")[0].strip()
+  number = " ".join(tags.get("ref", "").split(";")[0].split())
   if re.fullmatch(r"I \d+\w?", number):
     number = number.replace(" ", "-")
   name = " ".join(tags.get("name", "").split())
@@ -76,8 +75,8 @@ def on_disk(extract: str, folder: Path) -> Generator[str]:
     return
   path = folder / "extract.osm.pbf"
   try:
-    with urllib.request.urlopen(extract, timeout=60) as r, open(path, "wb") as f:
-      shutil.copyfileobj(r, f, 1 << 20)
+    # one that breaks off among fifty would cost hours of work
+    subprocess.run(["curl", "-fsSL", "--retry", "5", "--retry-delay", "60", "--retry-all-errors", "-o", str(path), extract], check=True)
     yield str(path)
   finally:
     path.unlink(missing_ok=True)
@@ -204,7 +203,7 @@ def main() -> None:
     for name in sorted({n for names in regions.values() for n in names}):
       square = put_together(sorted(parts.glob(f"{name}-*.npz")))
       data = square.save()
-      assert name == name_of(square.south, square.west) and len(Square.load(data).kinds) == len(square.kinds)
+      assert name == name_of(square.south, square.west) and Square.load(data).names == square.names
       (args.out / f"{name}.npz").write_bytes(data)
       index[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
       print(name, len(square.kinds), "roads", len(square.points), "points", len(square.names), "names", round(len(data) / 1e6, 2), "MB", flush=True)

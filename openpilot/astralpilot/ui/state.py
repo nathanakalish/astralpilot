@@ -8,12 +8,14 @@ class State:
     self.road_view_color = True
     self.path_colors = True
     self.speed_limit_sign = 0
+    self.street_name = False
 
   def update(self, params: Params) -> None:
     self.screen_theme = params.get("ScreenTheme", return_default=True)
     self.road_view_color = bool(params.get("RoadViewColor", return_default=True))
     self.path_colors = bool(params.get("PathColors", return_default=True))
     self.speed_limit_sign = params.get("SpeedLimitSign", return_default=True)
+    self.street_name = params.get_bool("StreetName")
 
 
 state = State()

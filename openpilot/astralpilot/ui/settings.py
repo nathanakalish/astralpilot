@@ -1,5 +1,6 @@
 """The comma 4's settings, with Astralpilot's own page and the About page at the end."""
 from openpilot.astralpilot.ui.about import AboutLayout
+from openpilot.astralpilot.ui.maps import MapsButton
 from openpilot.astralpilot.ui.star import star_texture
 from openpilot.astralpilot.ui.state import state
 from openpilot.selfdrive.ui.mici.layouts.settings import settings
@@ -26,7 +27,10 @@ class AstralpilotLayout(NavScroller):
     self._sign = BigMultiToggle("speed limit sign", SIGN_NAMES, select_callback=self._set_sign,
                                 description="The speed limit of the road you are on, from OpenStreetMap. In the USA only.\n" +
                                             "The map of your area is downloaded, a few megabytes a month.")
-    self._scroller.add_widgets([self._theme, self._color_road, self._path_colors, self._sign])
+    self._street = BigParamControl("street name", "StreetName",
+                                   description="The name of the street for a moment when it changes, from OpenStreetMap. In the USA only.\n" +
+                                               "The map of your area is downloaded, a few megabytes a month.")
+    self._scroller.add_widgets([self._theme, self._color_road, self._path_colors, self._sign, self._street, MapsButton()])
 
   def _set_theme(self, name: str):
     ui_state.params.put("ScreenTheme", THEME_NAMES.index(name))
@@ -42,6 +46,7 @@ class AstralpilotLayout(NavScroller):
     self._theme.set_value(THEME_NAMES[state.screen_theme if 0 <= state.screen_theme < len(THEME_NAMES) else 1])
     self._color_road.set_checked(state.road_view_color)
     self._path_colors.set_checked(state.path_colors)
+    self._street.set_checked(state.street_name)
     self._sign.set_value(SIGN_NAMES[state.speed_limit_sign if 0 <= state.speed_limit_sign < len(SIGN_NAMES) else 0])
 
 

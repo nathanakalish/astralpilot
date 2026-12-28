@@ -1,12 +1,14 @@
-"""Says which speed limit the road has, while the setting for it is on.
+"""Says which speed limit and name the road has, and keeps the maps for it.
 
-A daemon, as athenad: not one of the processes openpilot waits for. Without it, or without a map or GPS, there is no sign, and nothing else changes.
+A daemon, as athenad: not one of the processes openpilot waits for. Without it, or without a map or GPS, there is no sign and no name, and
+nothing else changes. It runs while somebody wants one of the two, has chosen regions to keep, or looks at the list of them.
 """
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+from openpilot.astralpilot.maps.choice import chosen_regions
 from openpilot.astralpilot.maps.files import DIR, Files
 from openpilot.astralpilot.maps.matcher import Fix, Matcher
 from openpilot.astralpilot.maps.square import corner, name_of
@@ -20,11 +22,12 @@ GPS = ("gpsLocationExternal", "gpsLocation")  # the better one first
 STEP = 0.35  # s between two looks. GPS comes up to ten times a second
 OLD = 5.0  # s: from then on the better GPS is gone
 CHECK = 10.0  # s between two looks for something to download
+SOON = 1.0  # s until it notices what somebody has chosen
 ACCURATE = 15.0  # m. The first position of a drive can be 100 m off: all roads fit that
 
 
 def wanted(params: Params) -> bool:
-  return params.get("SpeedLimitSign", return_default=True) != 0
+  return params.get("SpeedLimitSign", return_default=True) != 0 or params.get_bool("StreetName") or bool(chosen_regions(params)) or params.get_bool("MapList")
 
 
 class Daemon:
@@ -36,6 +39,7 @@ class Daemon:
     self.pm = messaging.PubMaster(["astralpilotMap"])
     self.place = self.last_place()  # where to have maps for
     self.last_step = -STEP
+    self.shown: dict | None = None  # MapState
     self.opened: tuple[str, tuple[int, int] | None] | None = None  # which file is loaded, and its version
 
   def last_place(self) -> tuple[float, float] | None:
@@ -76,21 +80,42 @@ class Daemon:
       self.open(*self.place)
       fix = Fix(self.sm.logMonoTime[service] / 1e9, gps.latitude, gps.longitude, gps.bearingDeg, gps.speed, gps.horizontalAccuracy)
       out.speedLimit = self.matcher.update(fix) * CV.MPH_TO_MS
+      out.roadName = self.matcher.name
       out.state = "noMap" if self.matcher.square is None else "noRoad" if self.matcher.off_the_map else "road"
     self.pm.send("astralpilotMap", msg)
 
+  def download_step(self, metered: bool) -> bool:
+    """One file. Whether there may be more"""
+    regions, cellular = chosen_regions(self.params), self.params.get_bool("MapsOverCellular")
+    # somebody who only looks at the list gets no more than that
+    on = bool(regions) or self.params.get("SpeedLimitSign", return_default=True) != 0 or self.params.get_bool("StreetName")
+    came = self.files.step(self.place if on else None, regions, metered, cellular)
+    now = {**self.files.describe(regions), "loading": came, "metered": metered}
+    if now != self.shown:
+      self.params.put("MapState", now, block=True)
+      self.shown = now
+    if cellular and now["here"] == now["size"] and chosen_regions(self.params) == regions:  # that was for these
+      self.params.remove("MapsOverCellular")
+    return came
+
   def download(self, done: threading.Event) -> None:
-    metered = Metering(self.clock)
-    while not done.wait(CHECK):
+    metering, came, before, last = Metering(self.clock), False, None, -CHECK
+    while not done.wait(0.0 if came else SOON):
       try:
-        if self.place is not None:
-          self.files.step(*self.place, metered())
+        metered = metering()
+        asked = (metered, chosen_regions(self.params), self.params.get_bool("MapsOverCellular"))
+        if came or asked != before or self.clock() - last >= CHECK:
+          before, last = asked, self.clock()
+          came = self.download_step(metered)
       except Exception:
+        came = False
         cloudlog.exception("maps: unexpected error")
+    self.files.tidy(self.place, chosen_regions(self.params))  # this may end because the last region was taken off
 
   def run(self) -> None:
     done = threading.Event()
-    threading.Thread(target=self.download, args=(done,), daemon=True).start()
+    downloads = threading.Thread(target=self.download, args=(done,), daemon=True)
+    downloads.start()
     try:
       checked = 0.0
       while True:
@@ -101,6 +126,7 @@ class Daemon:
         self.step()
     finally:
       done.set()
+      downloads.join()
 
 
 def main() -> None:

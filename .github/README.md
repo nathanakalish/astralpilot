@@ -39,12 +39,13 @@ README says about it:
 >
 > By using openpilot, you agree to [our Privacy Policy](https://comma.ai/privacy). You understand that use of this software or its related services will generate certain types of user data, which may be logged and stored at the sole discretion of comma. By accepting this agreement, you grant an irrevocable, perpetual, worldwide right to comma for the use of this data.
 
-With the speed limit sign switched on, Astralpilot downloads the map of your area from [astralpilot-maps](https://github.com/nathanakalish/astralpilot-maps) on GitHub, in
-squares of 2 by 2 degrees, and the next ones when you come within about 30 miles of them. So GitHub can tell roughly which region you are in. Where exactly you are is worked out on the device.
+With the speed limit sign or the street name switched on, Astralpilot downloads the map of your area from
+[astralpilot-maps](https://github.com/nathanakalish/astralpilot-maps) on GitHub, in squares of 2 by 2 degrees, and the next ones when you come within about 30 miles of
+them. So GitHub can tell roughly which region you are in, or which states you load beforehand. Where exactly you are is worked out on the device.
 
 ## Licensing
 
-The maps for the speed limit sign are made from [OpenStreetMap](https://www.openstreetmap.org/copyright): © OpenStreetMap contributors, under the Open Database License 1.0.
+The maps for the speed limit sign and the street name are made from [OpenStreetMap](https://www.openstreetmap.org/copyright): © OpenStreetMap contributors, under the Open Database License 1.0.
 
 openpilot is released under the MIT license, and so are the changes made here. See [LICENSE](../LICENSE). openpilot's README says:
 

@@ -14,7 +14,7 @@ def bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 def maps(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return params.get("SpeedLimitSign", return_default=True) != 0
+  return params.get("SpeedLimitSign", return_default=True) != 0 or params.get_bool("StreetName") or bool(params.get("MapRegions")) or params.get_bool("MapList")
 
 
 procs = [

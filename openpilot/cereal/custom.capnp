@@ -72,6 +72,7 @@ struct AstralpilotMap @0xb057204d7deadf3f {
   # about the road the car is on, while somebody wants to see its speed limit
   state @0 :State;
   speedLimit @1 :Float32;  # m/s, 0: not known
+  roadName @2 :Text;  # empty without one
 
   enum State {
     road @0;

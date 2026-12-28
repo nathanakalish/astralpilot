@@ -20,7 +20,7 @@ import numpy as np
 
 from openpilot.astralpilot.maps import daemon as daemon_py, files as files_py
 from openpilot.astralpilot.maps.daemon import Daemon, wanted
-from openpilot.astralpilot.maps.files import INDEX, MOST, SQUARES, Files
+from openpilot.astralpilot.maps.files import INDEX, MOST, SQUARES, WHOLE, Files, Index
 from openpilot.astralpilot.maps.matcher import FORGET, GAP, Fix, Matcher
 from openpilot.astralpilot.maps.square import DEGREE, KINDS, METERS, ONE_WAY, VERSION, Square, corner, name_of, names_around
 from openpilot.cereal import messaging
@@ -208,7 +208,19 @@ class TestMatcher(OpenpilotTestCase):
 
   def test_between_two_roads(self):
     square = make(([(0, 0), (2000, 0)], (45, 45), PRIMARY), ([(0, 14), (2000, 14)], (25, 25), MINOR))
-    assert set(Drive(square).go([(0, 8), (200, 8)])) == {0}, "it could be either"
+    drive = Drive(square)
+    assert set(drive.go([(0, 8), (200, 8)])) == {0}, "it could be either"
+
+  def test_the_name_where_a_road_forks(self):
+    square = make(([(0, 0), (1000, 0), (2000, -10)], (35, 35), PRIMARY, "Main Street"), ([(1000, 0), (2000, 10)], (35, 35), PRIMARY, "Side Street"))
+    drive = Drive(square)
+    drive.go([(0, 0), (900, 0)])
+    for north in range(900, 1300, 20):
+      drive.go([(north, 0), (north + 20, 0)])
+      assert drive.matcher.name == "Main Street", "as long as it could be either"
+    drive = Drive(square)
+    drive.go([(1100, 0), (1300, 0)])
+    assert drive.matcher.name == "", "and none if it could be from the start"
 
   def test_outside_of_the_map(self):
     matcher = Matcher()
@@ -236,7 +248,8 @@ class Server:
     self.release = release
     self.files |= {f"{SQUARES}{release}/{n}.npz": f"{n} {release}".encode() for n in names}
     squares = {n: {"size": len(d := self.files[f"{SQUARES}{release}/{n}.npz"]), "sha256": hashlib.sha256(d).hexdigest()} for n in names}
-    self.files[INDEX] = json.dumps({"version": VERSION, "release": release, "squares": squares}).encode()
+    regions = {"south": [n for n in names if n[1:3] < "40"], "north": [n for n in names if n[1:3] >= "40"], "empty": []}
+    self.files[INDEX] = json.dumps({"version": VERSION, "release": release, "date": "2027-01-02", "regions": regions, "squares": squares}).encode()
 
   def __call__(self, name: str) -> bytes:
     self.asked.append(name)
@@ -260,87 +273,96 @@ class TestFiles(OpenpilotTestCase):
   def open(self) -> Files:
     return Files(self.folder, self.server, lambda: self.now)
 
+  def load(self, lat: float, lon: float, metered: bool, regions: tuple[str, ...] = (), cellular: bool = False) -> bool:
+    """Until nothing more comes. Whether anything did"""
+    came = False
+    while self.files.step((lat, lon), regions, metered, cellular):
+      came = True
+    return came
+
   def wait(self, t: float) -> None:
     self.now += t + 1
 
   def test_what_is_around_and_nothing_else(self):
-    assert self.files.step(41.9, -101.0, metered=True)
+    assert self.load(41.9, -101.0, metered=True)
     assert self.server.asked == [INDEX, f"{SQUARES}{self.FIRST}/N40W102.npz", f"{SQUARES}{self.FIRST}/N42W102.npz"]
     assert self.files.path("N40W102").read_bytes() == f"N40W102 {self.FIRST}".encode() and not list(self.folder.glob("*.new"))
-    assert not self.files.step(41.9, -101.0, metered=False) and len(self.server.asked) == 3
-    assert not self.files.step(10.0, 10.0, metered=False) and len(self.server.asked) == 3, "no map of that: nobody is asked"
+    assert not self.load(41.9, -101.0, metered=False) and len(self.server.asked) == 3
+    assert not self.load(10.0, 10.0, metered=False) and len(self.server.asked) == 3, "no map of that: nobody is asked"
     self.files = self.open()
-    assert self.files.index and not self.files.step(41.9, -101.0, metered=False) and self.server.asked[3:] == [INDEX]
+    assert self.files.index.squares and not self.load(41.9, -101.0, metered=False) and self.server.asked[3:] == [INDEX]
 
   def test_newer_ones_wait_for_wifi(self):
-    self.files.step(41.0, -101.0, metered=True)
+    self.load(41.0, -101.0, metered=True)
     self.server.publish(("N40W102",), self.SECOND)
-    assert not self.files.step(41.0, -101.0, metered=False), "it looks once a day"
+    assert not self.load(41.0, -101.0, metered=False), "it looks once a day"
     self.wait(files_py.LOOK)
-    assert not self.files.step(41.0, -101.0, metered=True)
-    assert self.files.step(41.0, -101.0, metered=False) and self.files.path("N40W102").read_bytes() == f"N40W102 {self.SECOND}".encode()
+    assert not self.load(41.0, -101.0, metered=True)
+    assert self.load(41.0, -101.0, metered=False) and self.files.path("N40W102").read_bytes() == f"N40W102 {self.SECOND}".encode()
 
   def test_trouble(self):
     for i, error in enumerate((TimeoutError(), ValueError(), http.client.IncompleteRead(b""), urllib.error.HTTPError("", 503, "", Message(), None))):
       self.server.fail = error
       asked = len(self.server.asked)
-      assert not self.files.step(41.0, -101.0, metered=False) and len(self.server.asked) == asked + 1
+      assert not self.load(41.0, -101.0, metered=False) and len(self.server.asked) == asked + 1
       self.wait(files_py.RETRY[max(min(i, len(files_py.RETRY) - 1) - 1, 0)] - 2 if i else 0)
-      assert not self.files.step(41.0, -101.0, metered=False) and len(self.server.asked) == asked + 1, "longer each time"
+      assert not self.load(41.0, -101.0, metered=False) and len(self.server.asked) == asked + 1, "longer each time"
       self.wait(files_py.RETRY[-1])
     self.server.fail = None
-    assert self.files.step(41.0, -101.0, metered=False)
+    assert self.load(41.0, -101.0, metered=False)
 
   def test_without_network_it_tries_again_every_minute(self):
     self.server.fail = urllib.error.URLError("no address")
     for _ in range(300):
-      assert not self.files.step(41.0, -101.0, metered=True)
+      assert not self.load(41.0, -101.0, metered=True)
       self.wait(60)
     self.server.fail = None
-    assert self.files.step(41.0, -101.0, metered=True), "there at once, however long that was"
+    assert self.load(41.0, -101.0, metered=True), "there at once, however long that was"
 
   def test_nothing_there_yet(self):
     self.server.files = {}
-    assert not self.files.step(41.0, -101.0, metered=False)
+    assert not self.load(41.0, -101.0, metered=False)
     for page in (b"<html>please sign in</html>", b"[]", b"{}", b'{"version": 99, "squares": {}}', b'{"version": 1, "release": "maps-2027-01-03", "squares": 5}',
-                 b'{"version": 1, "release": "../../../elsewhere/x", "squares": {}}', b'{"version": 1, "release": 7, "squares": {}}'):
+                 b'{"version": 1, "release": "../../../elsewhere/x", "squares": {}, "regions": {}, "date": ""}',
+                 b'{"version": 1, "release": 7, "squares": {}}',
+                 b'{"version": 1, "release": "maps-2027-01-03", "squares": {}, "regions": [], "date": ""}'):
       self.server.files[INDEX] = page
       self.wait(files_py.RETRY[-1])
       asked = len(self.server.asked)
-      assert not self.files.step(41.0, -101.0, metered=False) and self.files.index == {} and len(self.server.asked) == asked + 1
+      assert not self.load(41.0, -101.0, metered=False) and self.files.index == Index() and len(self.server.asked) == asked + 1
 
   def test_a_damaged_file_does_not_cost_more_than_once_a_day(self):
     good = self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"]
     self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = b"x" * len(good)
     for _ in range(24 * 60 - 5):
-      self.files.step(41.9, -101.0, metered=True)
+      self.load(41.9, -101.0, metered=True)
       self.wait(59)
     assert self.server.asked.count(f"{SQUARES}{self.FIRST}/N40W102.npz") == 1 and not self.files.path("N40W102").exists()
     assert self.files.path("N42W102").exists(), "and doesn't hold up the next one"
     self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = good
     self.wait(files_py.LOOK)
-    assert self.files.step(41.9, -101.0, metered=True)
+    assert self.load(41.9, -101.0, metered=True)
 
   def test_cut_off(self):
     good = self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"]
     self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = good[:5]
-    assert not self.files.step(41.0, -101.0, metered=True) and not self.files.path("N40W102").exists()
+    assert not self.load(41.0, -101.0, metered=True) and not self.files.path("N40W102").exists()
     self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = good
     self.wait(files_py.RETRY[0])
-    assert self.files.step(41.0, -101.0, metered=True), "soon again: that was the connection"
+    assert self.load(41.0, -101.0, metered=True), "soon again: that was the connection"
 
   def test_the_release_is_gone(self):
-    self.files.step(41.0, -101.0, metered=True)
+    self.load(41.0, -101.0, metered=True)
     self.server.files.clear()
     self.server.publish(("N40W102", "N30W090"), self.SECOND)
-    assert not self.files.step(31.0, -89.0, metered=True)
+    assert not self.load(31.0, -89.0, metered=True)
     self.wait(files_py.RETRY[0])
-    assert self.files.step(31.0, -89.0, metered=True) and self.server.asked[-2:] == [INDEX, f"{SQUARES}{self.SECOND}/N30W090.npz"]
+    assert self.load(31.0, -89.0, metered=True) and self.server.asked[-2:] == [INDEX, f"{SQUARES}{self.SECOND}/N30W090.npz"]
 
   def test_the_power_goes_between_the_file_and_its_mark(self):
-    self.files.step(41.0, -101.0, metered=False)
+    self.load(41.0, -101.0, metered=False)
     (self.folder / "N40W102.sha256").unlink()
-    assert self.files.step(41.0, -101.0, metered=False), "again, to be sure"
+    assert self.load(41.0, -101.0, metered=False), "again, to be sure"
 
   def test_damaged_on_the_disk(self):
     data = make(([(0, 0), (500, 0), (900, 300)], (35, 30), PRIMARY)).save()
@@ -348,7 +370,7 @@ class TestFiles(OpenpilotTestCase):
     index = json.loads(self.server.files[INDEX])
     index["squares"]["N40W102"] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     self.server.files[INDEX] = json.dumps(index).encode()
-    self.files.step(41.0, -101.0, metered=True)
+    self.load(41.0, -101.0, metered=True)
     assert self.files.load("N40W102") is not None and self.files.load("N42W102") is None
     r, broken = random.Random(3), 0
     for _ in range(60):
@@ -357,20 +379,21 @@ class TestFiles(OpenpilotTestCase):
       self.files.path("N40W102").write_bytes(worse)
       if self.files.load("N40W102") is None:
         broken += 1
-        assert not self.files.path("N40W102").exists() and self.files.missing(41.0, -101.0, metered=True) == ["N40W102"], "it comes again"
-        assert self.files.step(41.0, -101.0, metered=True)
+        assert not self.files.path("N40W102").exists() and self.files.next_file((41.0, -101.0), (), True, False) == "N40W102", "it comes again"
+        assert self.load(41.0, -101.0, metered=True)
     assert broken > 10
 
   def test_makes_room(self):
     names = tuple(name_of(30, west) for west in range(-120, -120 + 2 * (MOST + 3), 2))
     self.server.publish(names, self.SECOND)
     for i, name in enumerate(names):
-      self.files.step(31.0, -119.0 + 2 * i, metered=False)
+      self.load(31.0, -119.0 + 2 * i, metered=False)
       os.utime(self.files.path(name), (i, 1000 - i))  # used, and made
-    assert sorted(p.stem for p in self.folder.glob("*.npz")) == sorted(names[-MOST:]) and len(list(self.folder.glob("*.sha256"))) == MOST
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == sorted(names[-MOST - 1:]), "and the one the car is in"
+    assert len(list(self.folder.glob("*.sha256"))) == MOST + 1
 
   def test_what_is_in_use_stays(self):
-    self.files.step(41.0, -101.0, metered=False)
+    self.load(41.0, -101.0, metered=False)
     path = self.files.path("N40W102")
     path.write_bytes(make(([(0, 0), (500, 0)], (35, 30), PRIMARY)).save())
     os.utime(path, (1, 1))
@@ -381,9 +404,10 @@ class TestFiles(OpenpilotTestCase):
 
   def test_only_names_of_squares_reach_the_disk(self):
     index = json.loads(self.server.files[INDEX])
-    index["squares"]["../../etc/x"] = index["squares"]["N40W102"]
+    index["squares"]["../outside"] = index["squares"]["N40W102"]
     self.server.files[INDEX] = json.dumps(index).encode()
-    self.files.step(41.0, -101.0, metered=False)
+    self.load(41.0, -101.0, metered=False)
+    assert "../outside" not in self.files.index.squares and "../outside" not in self.files.index.of([WHOLE])
     assert {p.name for p in self.folder.iterdir()} == {"index.json", "N40W102.npz", "N40W102.sha256"}
 
   def test_fetch(self):
@@ -394,6 +418,79 @@ class TestFiles(OpenpilotTestCase):
       urlopen.return_value.__enter__.return_value.read.side_effect = lambda n: b"x" * n
       with mock.patch.object(files_py, "LARGEST", 100), self.assertRaises(ValueError):
         files_py.fetch(INDEX)
+
+  def test_regions(self):
+    self.server.publish(("N40W102", "N42W102", "N30W090", "N32W090"), self.SECOND)
+    assert self.load(41.0, -101.0, metered=False, regions=("south",))
+    assert self.server.asked[1:] == [f"{SQUARES}{self.SECOND}/{n}.npz" for n in ("N40W102", "N30W090", "N32W090")], "around the car first"
+    d = self.files.describe(["south"])
+    assert d["here"] == d["size"] == d["sizes"]["south"] > 0 and d["whole"] == sum(d["sizes"].values()) and d["date"] == "2027-01-02" and d["trouble"] == ""
+    assert d["regions"] == ["south"], "whoever reads it can tell whether that is still what was chosen"
+    assert self.load(41.0, -101.0, metered=False, regions=("south", WHOLE)), "all of it, and nothing twice"
+    assert len(self.server.asked) == 5
+    assert not self.load(41.0, -101.0, metered=False, regions=("empty",))
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == ["N40W102"], "taken off the list: gone, but for what is around the car"
+
+  def test_nothing_goes_without_a_list(self):
+    self.load(41.0, -101.0, metered=False, regions=("south", "north"))
+    there = sorted(p.stem for p in self.folder.glob("*.npz"))
+    index = self.files.index
+    self.files.index = Index(index.squares, {"south": index.regions["south"]}, index.date)
+    self.files.tidy((41.0, -101.0), ("south", "north"))
+    self.files.index = Index()
+    self.files.tidy((41.0, -101.0), (WHOLE,))
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == there
+
+  def test_what_is_around_the_car_never_goes(self):
+    names = tuple(name_of(30, west) for west in range(-120, -120 + 2 * (MOST + 3), 2))
+    self.server.publish((*names, "N40W102"), self.SECOND)
+    self.load(41.0, -101.0, metered=False, regions=("south",))
+    for name in names:  # used at a time that has yet to come: the clock was wrong
+      os.utime(self.files.path(name), (4e9, 4e9))
+    assert self.load(41.0, -101.0, metered=False) is False and self.files.path("N40W102").exists()
+
+  def test_regions_over_cellular_only_if_somebody_says_so(self):
+    assert self.load(41.0, -101.0, metered=True, regions=("south",)) and not self.files.path("N30W090").exists()
+    assert self.files.describe(["south"])["here"] == 0
+    assert self.load(41.0, -101.0, metered=True, regions=("south",), cellular=True) and self.files.path("N30W090").exists()
+    self.server.publish(("N40W102", "N30W090"), self.SECOND)
+    self.wait(files_py.LOOK)
+    assert not self.load(41.0, -101.0, metered=True, regions=("south",), cellular=True), "newer versions wait"
+    assert self.load(41.0, -101.0, metered=False, regions=("south",))
+
+  def test_regions_without_a_position(self):
+    while self.files.step(None, ("north",), metered=False):
+      pass
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == ["N40W102", "N42W102"]
+
+  def test_chosen_ones_do_not_count_for_the_most_it_keeps(self):
+    names = tuple(name_of(30, west) for west in range(-120, -120 + 2 * (MOST + 3), 2))
+    self.server.publish(names, self.SECOND)
+    assert self.load(41.0, -101.0, metered=False, regions=("south",)) and len(list(self.folder.glob("*.npz"))) == MOST + 3
+
+  def test_a_choice_is_followed_at_once(self):
+    self.server.fail = TimeoutError()
+    self.load(41.0, -101.0, metered=False)
+    self.server.fail = None
+    asked = len(self.server.asked)
+    assert not self.load(41.0, -101.0, metered=False) and len(self.server.asked) == asked, "it waits after a failure"
+    self.files.index = Index.read(self.server.files[INDEX])
+    assert self.load(41.0, -101.0, metered=False, regions=("south",)), "but not when somebody has just asked for something"
+
+  def test_a_full_disk(self):
+    with mock.patch.object(files_py.shutil, "disk_usage", lambda p: NS(free=files_py.SPARE)):
+      assert not self.load(41.0, -101.0, metered=False) and self.files.trouble == "full"
+      assert self.server.asked == [INDEX]
+    assert self.load(41.0, -101.0, metered=False) and self.files.trouble == ""
+
+  def test_trouble_has_a_name(self):
+    self.server.fail = urllib.error.URLError("no address")
+    self.load(41.0, -101.0, metered=False)
+    assert self.files.describe([])["trouble"] == "offline"
+    self.wait(files_py.RETRY[-1])
+    self.server.fail = TimeoutError()
+    self.load(41.0, -101.0, metered=False)
+    assert self.files.describe([])["trouble"] == "failed"
 
 
 class TestDaemon(OpenpilotTestCase):
@@ -408,7 +505,7 @@ class TestDaemon(OpenpilotTestCase):
   def put_map(self, limit: int) -> None:
     south, west = corner(LAT, LON)
     path = self.folder / f"{name_of(south, west)}.npz"
-    path.write_bytes(make(([(0, 0), (5000, 0)], (limit, limit), PRIMARY)).save())
+    path.write_bytes(make(([(0, 0), (5000, 0)], (limit, limit), PRIMARY, "Main Street")).save())
 
   def drive(self, north: float, east: float = 2.0, fix: bool = True, speed: float = 15.0, accuracy: float = 1.0):
     msg = messaging.new_message("gpsLocationExternal", valid=True)
@@ -433,7 +530,7 @@ class TestDaemon(OpenpilotTestCase):
     self.put_map(45)  # a newer file, with the number of the last one, as it happens on some disks
     for i in range(40, 80):
       m = self.drive(6.0 * i)
-    assert abs(m.speedLimit - 45 * CV.MPH_TO_MS) < 1e-3
+    assert abs(m.speedLimit - 45 * CV.MPH_TO_MS) < 1e-3 and m.roadName == "Main Street"
     m = self.drive(500, fix=False)
     assert str(m.state) == "noPosition" and m.speedLimit == 0.0
 
@@ -469,16 +566,83 @@ class TestDaemon(OpenpilotTestCase):
 
   def test_downloads(self):
     calls, done = [], threading.Event()
-    files = NS(step=lambda lat, lon, metered: calls.append((lat, lon, metered)) or (len(calls) == 2 and done.set()))
+    def step(place, regions, metered, cellular):
+      calls.append((place, regions, metered, cellular))
+      if len(calls) == 3:
+        done.set()
+      return len(calls) == 1
+    files = NS(step=step, describe=lambda regions: {"here": 0, "size": 1}, tidy=lambda *a: None)
     daemon = Daemon(self.params, files=files)  # ty: ignore[invalid-argument-type]
+    self.params.put("MapRegions", ["washington", 5, "../x", "usa"], block=True)
+    self.params.put_bool("MapsOverCellular", True, block=True)
     for metered in (True, False):
-      with mock.patch.object(daemon_py, "Metering", lambda clock, m=metered: lambda: m), mock.patch.object(daemon_py, "CHECK", 0.01):
+      with mock.patch.object(daemon_py, "Metering", lambda clock, m=metered: lambda: m), mock.patch.object(daemon_py, "CHECK", 0.01), \
+           mock.patch.object(daemon_py, "SOON", 0.01):
         daemon.place, done = place(0, 0), threading.Event()
         calls.clear()
         thread = threading.Thread(target=daemon.download, args=(done,))
         thread.start()
         thread.join(5.0)
-        assert calls[:2] == [(*place(0, 0), metered)] * 2 and not thread.is_alive()
+        assert calls[:3] == [(place(0, 0), ["washington", "usa"], metered, True)] * 3 and not thread.is_alive()
+        assert self.params.get("MapState")["metered"] == metered
+
+  def test_it_notices_a_choice_soon(self):
+    calls, done = [], threading.Event()
+    files = NS(step=lambda *a: calls.append(a) or False, describe=lambda regions: {"here": 0, "size": 1}, tidy=lambda *a: None)
+    daemon = Daemon(self.params, files=files)  # ty: ignore[invalid-argument-type]
+    with mock.patch.object(daemon_py, "Metering", lambda clock: lambda: True), mock.patch.object(daemon_py, "SOON", 0.01):
+      thread = threading.Thread(target=daemon.download, args=(done,))
+      thread.start()
+      time.sleep(0.2)
+      before = len(calls)
+      self.params.put("MapRegions", ["washington"], block=True)
+      time.sleep(0.2)
+      done.set()
+      thread.join(5.0)
+    assert (before, len(calls)) == (1, 2) and calls[1][1] == ["washington"], "and otherwise looks only now and then"
+
+  def test_cellular_is_for_what_was_chosen_then(self):
+    state = {"here": 1, "size": 2}
+    during: list = []
+    daemon = Daemon(self.params, files=NS(step=lambda *a: [f() for f in during] and False, describe=lambda regions: state))  # ty: ignore[invalid-argument-type]
+    self.params.put("MapRegions", ["washington"], block=True)
+    self.params.put_bool("MapsOverCellular", True, block=True)
+    daemon.download_step(True)
+    assert self.params.get_bool("MapsOverCellular") and self.params.get("MapState")["here"] == 1
+    state["here"] = 2
+    during.append(lambda: self.params.put("MapRegions", ["washington", "oregon"], block=True))
+    daemon.download_step(True)
+    assert self.params.get_bool("MapsOverCellular"), "somebody has chosen one more, with leave, while the last file came"
+    during.clear()
+    daemon.download_step(True)
+    assert not self.params.get_bool("MapsOverCellular")
+
+  def test_whoever_only_looks_at_the_list_gets_no_squares(self):
+    places = []
+    daemon = Daemon(self.params, files=NS(step=lambda place, *a: places.append(place) or False, describe=lambda regions: {"here": 0, "size": 0}))  # ty: ignore
+    daemon.place = place(0, 0)
+    daemon.download_step(True)
+    for key, value in (("SpeedLimitSign", 1), ("StreetName", True), ("MapRegions", ["iowa"])):
+      self.params.put(key, value, block=True)
+      daemon.download_step(True)
+      self.params.remove(key)
+    assert places == [None, *[place(0, 0)] * 3]
+
+  def test_the_last_region_goes_with_its_files(self):
+    server = Server(("N40W102", "N42W102"))
+    files = Files(self.folder, server)
+    while files.step(None, ("north",), metered=False):
+      pass
+    self.params.put("MapRegions", ["north"], block=True)
+    daemon = Daemon(self.params, files=files)
+    thread = threading.Thread(target=daemon.run)
+    with mock.patch.object(daemon_py, "Metering", lambda clock: lambda: False), mock.patch.object(daemon_py, "SOON", 30.0):
+      thread.start()
+      time.sleep(0.2)
+      assert len(list(self.folder.glob("*.npz"))) == 2
+      self.params.put("MapRegions", [], block=True)
+      thread.join(5.0)
+    assert not thread.is_alive() and not list(self.folder.glob("*.npz")), "though nobody needs the daemon any more"
 
   def test_a_broken_file(self):
     self.put_map(35)
@@ -501,6 +665,13 @@ class TestDaemon(OpenpilotTestCase):
     assert not wanted(self.params) and not process.should_run(True, self.params, CP), "off unless switched on"
     self.params.put("SpeedLimitSign", 1, block=True)
     assert wanted(self.params) and process.should_run(True, self.params, CP) and process.should_run(False, self.params, CP)
+    self.params.put("SpeedLimitSign", 0, block=True)
+    for key, on, off in (("StreetName", True, False), ("MapList", True, False), ("MapRegions", ["washington"], [])):
+      self.params.put(key, on, block=True)
+      assert wanted(self.params) and process.should_run(False, self.params, CP), key
+      self.params.put(key, off, block=True)
+      assert not wanted(self.params) and not process.should_run(False, self.params, CP), key
+    self.params.put("SpeedLimitSign", 1, block=True)
     self.now += 10.0
     daemon = Daemon(self.params, self.folder)
     with mock.patch.object(Daemon, "download", lambda *a: None):
@@ -534,7 +705,8 @@ class TestBuild(OpenpilotTestCase):
     from openpilot.astralpilot.maps.build import read_name, region_of
     for tags, kind, expected in (({"name": "Main  Street", "ref": "US 6"}, "primary", "Main Street"), ({"ref": "US 6"}, "primary", "US 6"),
                                  ({"name": "Some Freeway", "ref": "I 80;US 6"}, "motorway", "I-80"), ({"name": "Some Freeway"}, "motorway", "Some Freeway"),
-                                 ({"ref": "NE 92"}, "trunk", "NE 92"), ({}, "minor", ""), ({"name": "Ramp"}, "link", "Ramp")):
+                                 ({"ref": "NE 92"}, "trunk", "NE 92"), ({"ref": "CR 5\nCR 6"}, "minor", "CR 5 CR 6"),
+                                 ({}, "minor", ""), ({"name": "Ramp"}, "link", "Ramp")):
       assert read_name(tags, kind) == expected, tags
     assert region_of("https://example.com/us/new-york-latest.osm.pbf") == "new-york" == region_of("new-york.osm.pbf")
 
@@ -596,5 +768,6 @@ class TestBuild(OpenpilotTestCase):
       assert [square.name(i) for i in range(5)] == ["Main Street", "", "", "", ""]
       whole = json.loads((out / "index.json").read_text())
       assert "OpenStreetMap" in whole["license"] and whole["regions"] == {"made-up": sorted(names), "neighbor": sorted(names)}
-      index = Files._read((out / "index.json").read_bytes())
-      assert set(index) == names and all(index[n]["sha256"] == hashlib.sha256((out / f"{n}.npz").read_bytes()).hexdigest() for n in names)
+      index = Index.read((out / "index.json").read_bytes())
+      assert set(index.squares) == names == set(index.of(["neighbor"]))
+      assert all(index.squares[n].sha256 == hashlib.sha256((out / f"{n}.npz").read_bytes()).hexdigest() for n in names)

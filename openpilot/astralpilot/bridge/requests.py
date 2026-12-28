@@ -13,6 +13,7 @@ from openpilot.astralpilot.bridge.client import Bridge, NotPaired, Pairing, Unre
 from openpilot.astralpilot.bridge.network import Network
 from openpilot.astralpilot.bridge.settings import Device
 from openpilot.astralpilot.driving import is_ours
+from openpilot.astralpilot.maps import choice
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -31,7 +32,7 @@ def this_device(params: Params) -> Device:
 
 
 def state(device: Device, network: Network) -> dict:
-  return {"settings": settings.describe(device), "software": software.describe(device), "network": network()}
+  return {"settings": settings.describe(device), "software": software.describe(device), "network": network(), "maps": choice.describe(device.params)}
 
 
 def do(device: Device, what: str, values: dict) -> str | None:
@@ -41,6 +42,8 @@ def do(device: Device, what: str, values: dict) -> str | None:
       return settings.change(device, values)
     case "choose_branch" | "check" | "download" | "install":
       return software.follow(device, what, values)
+    case "change_maps":
+      return choice.change(device.params, values)
   return "This version of Astralpilot can't do that"
 
 

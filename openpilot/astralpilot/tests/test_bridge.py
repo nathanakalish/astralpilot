@@ -27,6 +27,7 @@ from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, pa
 from openpilot.astralpilot.bridge.link import HANDED_OVER, Link, hardware_id
 from openpilot.astralpilot.bridge.requests import Requests, do, this_device
 from openpilot.astralpilot.bridge.settings import ONLY_OFF
+from openpilot.astralpilot.maps import choice
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.common.params import Params
@@ -616,6 +617,59 @@ class TestLink(BridgeTest):
     with open(Path(link.__file__).parent.parent / "params_keys.inc") as f:
       lines = [line for line in f if '"Bridge' in line and "Pid" not in line]
     assert len(lines) == 3 and all("DONT_LOG" in line for line in lines)
+
+
+class TestMaps(BridgeTest):
+  def setUp(self):
+    super().setUp()
+    self.enterContext(mock.patch.object(choice.files, "DIR", Path("/nowhere")))
+
+  def test_until_the_list_has_come(self):
+    assert choice.describe(self.params) is None and self.params.get_bool("MapList"), "it starts the daemon, which fetches it"
+    assert do(this_device(self.params), "change_maps", {"regions": ["iowa"]}) is not None
+
+  def test_choosing(self):
+    state = {"date": "2027-01-02", "whole": 400, "sizes": {"iowa": 8, "new-york": 20}, "size": 0, "here": 0, "trouble": "", "loading": False, "metered": True}
+    self.params.put("MapState", state, block=True)
+    device = this_device(self.params)
+
+    def now() -> dict:
+      described = choice.describe(self.params)
+      assert described is not None
+      return described
+    assert now()["state"] == "none" and now()["whole"] == {"id": "usa", "name": "Whole country", "size": 400, "chosen": False}
+    assert now()["regions"][1] == {"id": "new-york", "name": "New York", "size": 20, "chosen": False}
+    for wrong in ({}, {"regions": "iowa"}, {"regions": ["atlantis"]}, {"regions": [5]}, {"regions": ["iowa"], "cellular": 1}, {"regions": ["iowa"], "x": 1}):
+      assert do(device, "change_maps", wrong) is not None and choice.chosen_regions(self.params) == []
+    assert do(device, "change_maps", {"regions": ["new-york", "iowa", "iowa"]}) is None
+    assert choice.chosen_regions(self.params) == ["new-york", "iowa"] and not self.params.get_bool("MapsOverCellular")
+    self.params.put("MapState", {**state, "size": 28, "here": 8}, block=True)
+    assert (now()["state"], now()["size"], now()["here"], now()["cellular"]) == ("cellular", 28, 8, False)
+    assert do(device, "change_maps", {"regions": ["new-york", "iowa"], "cellular": True}) is None
+    assert (now()["state"], now()["cellular"]) == ("loading", True)
+    assert do(device, "change_maps", {"regions": ["iowa", "usa", "new-york"]}) is None
+    assert choice.chosen_regions(self.params) == ["new-york", "iowa", "usa"], "in the order in which they were chosen"
+    self.params.put_bool("MapsOverCellular", True, block=True)
+    assert do(device, "change_maps", {"regions": ["iowa", "new-york"]}) is None and now()["cellular"], "one less: the leave still holds for the others"
+    assert do(device, "change_maps", {"regions": ["iowa", "new-york"], "cellular": False}) is None and not now()["cellular"]
+    self.params.put_bool("MapsOverCellular", True, block=True)
+    assert do(device, "change_maps", {"regions": ["iowa", "new-york", "usa"]}) is None and not now()["cellular"], "one more: it was not for that"
+    assert do(device, "change_maps", {"regions": []}) is None and now()["state"] == "none"
+
+
+  def test_what_was_told_before_a_choice_is_not_about_it(self):
+    index = {"version": 1, "release": "maps-2027-01-03", "date": "2027-01-02", "regions": {"iowa": ["N40W102"], "ohio": ["N42W102"]},
+             "squares": {"N40W102": {"size": 7, "sha256": "x"}, "N42W102": {"size": 9, "sha256": "x"}}}
+    with tempfile.TemporaryDirectory() as folder, mock.patch.object(choice.files, "DIR", Path(folder)):
+      (Path(folder) / "index.json").write_text(json.dumps(index))
+      told = {"regions": [], "date": "2027-01-02", "whole": 16, "sizes": {"iowa": 7, "ohio": 9}, "size": 0, "here": 0, "trouble": "", "loading": False,
+              "metered": True}
+      self.params.put("MapState", told, block=True)
+      device = this_device(self.params)
+      for regions, size in ((["iowa"], 7), (["iowa", "usa"], 16), (["iowa"], 7)):
+        assert do(device, "change_maps", {"regions": regions}) is None
+        said = choice.describe(self.params)
+        assert said is not None and (said["state"], said["size"], said["here"]) == ("cellular", size, 0), "nothing about the last choice"
 
 
 class TestSettings(BridgeTest):
