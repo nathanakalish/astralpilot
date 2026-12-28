@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import importlib.util
+import io
 import itertools
 import json
 import math
@@ -8,6 +9,7 @@ import os
 import random
 import tempfile
 import threading
+import time
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -18,7 +20,7 @@ import numpy as np
 
 from openpilot.astralpilot.maps import daemon as daemon_py, files as files_py
 from openpilot.astralpilot.maps.daemon import Daemon, wanted
-from openpilot.astralpilot.maps.files import MOST, Files
+from openpilot.astralpilot.maps.files import INDEX, MOST, SQUARES, Files
 from openpilot.astralpilot.maps.matcher import FORGET, GAP, Fix, Matcher
 from openpilot.astralpilot.maps.square import DEGREE, KINDS, METERS, ONE_WAY, VERSION, Square, corner, name_of, names_around
 from openpilot.cereal import messaging
@@ -39,11 +41,13 @@ def place(north: float, east: float) -> tuple[float, float]:
 
 
 def make(*roads: tuple) -> Square:
-  """Each: points in m north and east, mph along and against it, kind"""
+  """Each: points in m north and east, mph along and against it, kind, and maybe a name"""
   points = [np.rint(np.array([place(*p) for p in road[0]]) * DEGREE).astype(np.int32) for road in roads]
   first = np.concatenate(([0], np.cumsum([len(p) for p in points])))
   south, west = corner(LAT, LON)
-  return Square(south, west, 20000, np.concatenate(points), first, np.array([r[1] for r in roads], np.uint8), np.array([r[2] for r in roads], np.uint8))
+  names = ["", *sorted({r[3] for r in roads if len(r) > 3})]
+  named = np.array([names.index(r[3]) if len(r) > 3 else 0 for r in roads])
+  return Square(south, west, np.concatenate(points), first, np.array([r[1] for r in roads], np.uint8), np.array([r[2] for r in roads], np.uint8), names, named)
 
 
 class Drive:
@@ -73,11 +77,21 @@ class TestSquare(OpenpilotTestCase):
     assert set(names_around(41.9, -100.1, 0.4)) == {"N40W102", "N42W102", "N40W100", "N42W100"}
 
   def test_there_and_back(self):
-    square = make(([(0, 0), (500, 0), (500, 700)], (35, 30), PRIMARY), ([(0, 0), (-300, 5)], (0, 0), MINOR | ONE_WAY))
-    again = Square.load(square.save())
-    for name in ("south", "west", "date", "points", "first", "limits", "kinds", "segments", "road_of_segment"):
+    square = make(([(0, 0), (500, 0), (500, 700)], (35, 30), PRIMARY, "Señor Way"), ([(0, 0), (-300, 5)], (0, 0), MINOR | ONE_WAY))
+    data = square.save()
+    again = Square.load(data)
+    for name in ("south", "west", "points", "first", "limits", "kinds", "names", "named", "segments", "road_of_segment"):
       assert np.array_equal(getattr(again, name), getattr(square, name)), name
+    assert (again.name(0), again.name(1)) == ("Señor Way", "")
+    with np.load(io.BytesIO(data)) as z:
+      assert b"OpenStreetMap contributors" in z["license"].tobytes()
     assert again.segments.tolist() == [0, 1, 3] and again.road_of_segment.tolist() == [0, 0, 1]
+
+  def test_the_same_roads_make_the_same_file(self):
+    roads = (([(0, 0), (500, 0)], (35, 30), PRIMARY, "Main Street"),)
+    first = make(*roads).save()
+    with mock.patch("time.time", lambda: 2e9), mock.patch("time.localtime", lambda *a: time.gmtime(2_000_000_000)):
+      assert make(*roads).save() == first, "or every device would download everything again each month"
 
   def test_anything_else_is_refused(self):
     good = make(([(0, 0), (500, 0)], (35, 30), PRIMARY)).save()
@@ -100,6 +114,20 @@ class TestMatcher(OpenpilotTestCase):
     assert drive.go([(0, 0), (1000, 0)], off=3)[3:] == [35] * (len(drive.go([(0, 0), (1000, 0)], off=3)) - 3)
     drive = Drive(make(([(0, 0), (2000, 0)], (35, 45), PRIMARY)))
     assert set(drive.go([(1000, 0), (0, 0)], off=3)[3:]) == {45}, "the other way"
+
+  def test_names(self):
+    square = make(([(0, 0), (1000, 0)], (35, 35), PRIMARY, "Main Street"), ([(1000, 0), (2000, 0)], (45, 45), PRIMARY, "Main Street"),
+                  ([(500, -900), (500, 900)], (25, 25), MINOR, "1st Avenue"), ([(2000, 0), (2000, 900)], (25, 25), MINOR, "2nd Avenue"),
+                  ([(2000, 900), (2900, 900)], (25, 25), MINOR))
+    drive, seen = Drive(square), []
+    for a, b in itertools.pairwise([(0, 0), (2000, 0), (2000, 900), (2900, 900)]):
+      for p in np.linspace(0, 1, 40):
+        drive.go([tuple(np.add(a, np.subtract(b, a) * p)), tuple(np.add(a, np.subtract(b, a) * (p + 0.001)))], speed=8.0, off=2)
+        if not seen or seen[-1] != drive.matcher.name:
+          seen.append(drive.matcher.name)
+    assert seen == ["Main Street", "2nd Avenue", ""], "not the ones it crosses, and none for a road without a name"
+    drive.matcher.use(None)
+    assert drive.matcher.name == ""
 
   def test_no_road_and_no_limit(self):
     assert not any(Drive(make(([(0, 500), (2000, 500)], (35, 35), PRIMARY))).go([(0, 0), (1000, 0)]))
@@ -206,9 +234,9 @@ class Server:
 
   def publish(self, names: tuple[str, ...], release: str) -> None:
     self.release = release
-    self.files |= {f"{release}/{n}.npz": f"{n} {release}".encode() for n in names}
-    squares = {n: {"size": len(d := self.files[f"{release}/{n}.npz"]), "sha256": hashlib.sha256(d).hexdigest()} for n in names}
-    self.files["maps/index.json"] = json.dumps({"version": VERSION, "release": release, "squares": squares}).encode()
+    self.files |= {f"{SQUARES}{release}/{n}.npz": f"{n} {release}".encode() for n in names}
+    squares = {n: {"size": len(d := self.files[f"{SQUARES}{release}/{n}.npz"]), "sha256": hashlib.sha256(d).hexdigest()} for n in names}
+    self.files[INDEX] = json.dumps({"version": VERSION, "release": release, "squares": squares}).encode()
 
   def __call__(self, name: str) -> bytes:
     self.asked.append(name)
@@ -237,12 +265,12 @@ class TestFiles(OpenpilotTestCase):
 
   def test_what_is_around_and_nothing_else(self):
     assert self.files.step(41.9, -101.0, metered=True)
-    assert self.server.asked == ["maps/index.json", f"{self.FIRST}/N40W102.npz", f"{self.FIRST}/N42W102.npz"]
+    assert self.server.asked == [INDEX, f"{SQUARES}{self.FIRST}/N40W102.npz", f"{SQUARES}{self.FIRST}/N42W102.npz"]
     assert self.files.path("N40W102").read_bytes() == f"N40W102 {self.FIRST}".encode() and not list(self.folder.glob("*.new"))
     assert not self.files.step(41.9, -101.0, metered=False) and len(self.server.asked) == 3
     assert not self.files.step(10.0, 10.0, metered=False) and len(self.server.asked) == 3, "no map of that: nobody is asked"
     self.files = self.open()
-    assert self.files.index and not self.files.step(41.9, -101.0, metered=False) and self.server.asked[3:] == ["maps/index.json"]
+    assert self.files.index and not self.files.step(41.9, -101.0, metered=False) and self.server.asked[3:] == [INDEX]
 
   def test_newer_ones_wait_for_wifi(self):
     self.files.step(41.0, -101.0, metered=True)
@@ -276,28 +304,28 @@ class TestFiles(OpenpilotTestCase):
     assert not self.files.step(41.0, -101.0, metered=False)
     for page in (b"<html>please sign in</html>", b"[]", b"{}", b'{"version": 99, "squares": {}}', b'{"version": 1, "release": "maps-2027-01-03", "squares": 5}',
                  b'{"version": 1, "release": "../../../elsewhere/x", "squares": {}}', b'{"version": 1, "release": 7, "squares": {}}'):
-      self.server.files["maps/index.json"] = page
+      self.server.files[INDEX] = page
       self.wait(files_py.RETRY[-1])
       asked = len(self.server.asked)
       assert not self.files.step(41.0, -101.0, metered=False) and self.files.index == {} and len(self.server.asked) == asked + 1
 
   def test_a_damaged_file_does_not_cost_more_than_once_a_day(self):
-    good = self.server.files[f"{self.FIRST}/N40W102.npz"]
-    self.server.files[f"{self.FIRST}/N40W102.npz"] = b"x" * len(good)
+    good = self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"]
+    self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = b"x" * len(good)
     for _ in range(24 * 60 - 5):
       self.files.step(41.9, -101.0, metered=True)
       self.wait(59)
-    assert self.server.asked.count(f"{self.FIRST}/N40W102.npz") == 1 and not self.files.path("N40W102").exists()
+    assert self.server.asked.count(f"{SQUARES}{self.FIRST}/N40W102.npz") == 1 and not self.files.path("N40W102").exists()
     assert self.files.path("N42W102").exists(), "and doesn't hold up the next one"
-    self.server.files[f"{self.FIRST}/N40W102.npz"] = good
+    self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = good
     self.wait(files_py.LOOK)
     assert self.files.step(41.9, -101.0, metered=True)
 
   def test_cut_off(self):
-    good = self.server.files[f"{self.FIRST}/N40W102.npz"]
-    self.server.files[f"{self.FIRST}/N40W102.npz"] = good[:5]
+    good = self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"]
+    self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = good[:5]
     assert not self.files.step(41.0, -101.0, metered=True) and not self.files.path("N40W102").exists()
-    self.server.files[f"{self.FIRST}/N40W102.npz"] = good
+    self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = good
     self.wait(files_py.RETRY[0])
     assert self.files.step(41.0, -101.0, metered=True), "soon again: that was the connection"
 
@@ -307,7 +335,7 @@ class TestFiles(OpenpilotTestCase):
     self.server.publish(("N40W102", "N30W090"), self.SECOND)
     assert not self.files.step(31.0, -89.0, metered=True)
     self.wait(files_py.RETRY[0])
-    assert self.files.step(31.0, -89.0, metered=True) and self.server.asked[-2:] == ["maps/index.json", f"{self.SECOND}/N30W090.npz"]
+    assert self.files.step(31.0, -89.0, metered=True) and self.server.asked[-2:] == [INDEX, f"{SQUARES}{self.SECOND}/N30W090.npz"]
 
   def test_the_power_goes_between_the_file_and_its_mark(self):
     self.files.step(41.0, -101.0, metered=False)
@@ -316,10 +344,10 @@ class TestFiles(OpenpilotTestCase):
 
   def test_damaged_on_the_disk(self):
     data = make(([(0, 0), (500, 0), (900, 300)], (35, 30), PRIMARY)).save()
-    self.server.files[f"{self.FIRST}/N40W102.npz"] = data
-    index = json.loads(self.server.files["maps/index.json"])
+    self.server.files[f"{SQUARES}{self.FIRST}/N40W102.npz"] = data
+    index = json.loads(self.server.files[INDEX])
     index["squares"]["N40W102"] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    self.server.files["maps/index.json"] = json.dumps(index).encode()
+    self.server.files[INDEX] = json.dumps(index).encode()
     self.files.step(41.0, -101.0, metered=True)
     assert self.files.load("N40W102") is not None and self.files.load("N42W102") is None
     r, broken = random.Random(3), 0
@@ -352,20 +380,20 @@ class TestFiles(OpenpilotTestCase):
     assert path.stat().st_atime > 1000 and self.files.version("N40W102") == before is not None
 
   def test_only_names_of_squares_reach_the_disk(self):
-    index = json.loads(self.server.files["maps/index.json"])
+    index = json.loads(self.server.files[INDEX])
     index["squares"]["../../etc/x"] = index["squares"]["N40W102"]
-    self.server.files["maps/index.json"] = json.dumps(index).encode()
+    self.server.files[INDEX] = json.dumps(index).encode()
     self.files.step(41.0, -101.0, metered=False)
     assert {p.name for p in self.folder.iterdir()} == {"index.json", "N40W102.npz", "N40W102.sha256"}
 
   def test_fetch(self):
     with mock.patch.object(files_py.urllib.request, "urlopen") as urlopen:
       urlopen.return_value.__enter__.return_value.read.side_effect = lambda n: b"x" * min(n, 10)
-      assert files_py.fetch("maps/index.json") == b"x" * 10
-      assert urlopen.call_args.args == ("https://github.com/nathanakalish/astralpilot/releases/download/maps/index.json",)
+      assert files_py.fetch(INDEX) == b"x" * 10
+      assert urlopen.call_args.args == (INDEX,)
       urlopen.return_value.__enter__.return_value.read.side_effect = lambda n: b"x" * n
       with mock.patch.object(files_py, "LARGEST", 100), self.assertRaises(ValueError):
-        files_py.fetch("maps/index.json")
+        files_py.fetch(INDEX)
 
 
 class TestDaemon(OpenpilotTestCase):
@@ -502,6 +530,14 @@ class TestBuild(OpenpilotTestCase):
                            ({"highway": "motorway", "oneway": "reversible"}, 0)):
       assert read_one_way(tags) == expected, tags
 
+  def test_road_names(self):
+    from openpilot.astralpilot.maps.build import read_name, region_of
+    for tags, kind, expected in (({"name": "Main  Street", "ref": "US 6"}, "primary", "Main Street"), ({"ref": "US 6"}, "primary", "US 6"),
+                                 ({"name": "Some Freeway", "ref": "I 80;US 6"}, "motorway", "I-80"), ({"name": "Some Freeway"}, "motorway", "Some Freeway"),
+                                 ({"ref": "NE 92"}, "trunk", "NE 92"), ({}, "minor", ""), ({"name": "Ramp"}, "link", "Ramp")):
+      assert read_name(tags, kind) == expected, tags
+    assert region_of("https://example.com/us/new-york-latest.osm.pbf") == "new-york" == region_of("new-york.osm.pbf")
+
   def test_leaves_out_only_what_is_straight(self):
     from openpilot.astralpilot.maps.build import PRECISION, leave_out_points
     r = random.Random(2)
@@ -513,7 +549,7 @@ class TestBuild(OpenpilotTestCase):
         refs.append(number * 1000 + i)
         bearing += r.gauss(0, 0.05)
         north, east = north + 15 * math.cos(bearing), east + 15 * math.sin(bearing)
-      roads[number] = [np.rint(np.array(points) * DEGREE).astype(np.int32), np.array(refs), (35, 35), PRIMARY]
+      roads[number] = [np.rint(np.array(points) * DEGREE).astype(np.int32), np.array(refs), (35, 35), PRIMARY, "x"]
     for number in range(0, 58, 2):  # every other one starts on a point of the next
       other = r.randrange(len(roads[number + 1][1]))
       roads[number][0][0], roads[number][1][0] = roads[number + 1][0][other], roads[number + 1][1][other]
@@ -521,7 +557,7 @@ class TestBuild(OpenpilotTestCase):
     small = leave_out_points({n: tuple(road) for n, road in roads.items()})
     assert sum(len(s[0]) for s in small.values()) < 0.6 * sum(len(road[0]) for road in roads.values())
     scale = np.array([METERS, METERS * math.cos(math.radians(LAT))]) / DEGREE
-    for number, (points, limits, kind) in small.items():
+    for number, (points, limits, kind, _) in small.items():
       whole = roads[number][0]
       assert limits == (35, 35) and kind == PRIMARY and (points[0] == whole[0]).all() and (points[-1] == whole[-1]).all()
       a, b = points[:-1] * scale, points[1:] * scale
@@ -534,7 +570,7 @@ class TestBuild(OpenpilotTestCase):
   def test_all_of_it(self):
     from openpilot.astralpilot.maps import build
     nodes = {1: place(0, 0), 2: place(0, 500), 3: place(0, 1000), 4: place(400, 500), 5: (41.99, -100.0), 6: (42.01, -100.0)}
-    ways = {10: ((1, 2, 3), {"highway": "primary", "maxspeed": "35 mph"}),
+    ways = {10: ((1, 2, 3), {"highway": "primary", "maxspeed": "35 mph", "name": "Main Street"}),
             11: ((2, 4), {"highway": "residential", "oneway": "-1", "maxspeed:forward": "20 mph"}),
             12: ((1, 4), {"highway": "footway"}), 13: ((1, 4), {"highway": "service"}), 14: ((3, 4), {"highway": "tertiary", "access": "private"}),
             15: ((5, 6), {"highway": "motorway", "maxspeed": "70 mph"}),
@@ -557,5 +593,8 @@ class TestBuild(OpenpilotTestCase):
       assert square.kinds.tolist() == [PRIMARY, MINOR | ONE_WAY, MOTORWAY | ONE_WAY, MOTORWAY, MINOR | ONE_WAY]
       assert np.diff(square.first).tolist() == [3, 2, 2, 2, 2]
       assert square.points[square.first[1]].tolist() == [round(x * DEGREE) for x in nodes[4]], "turned around, the way cars go"
+      assert [square.name(i) for i in range(5)] == ["Main Street", "", "", "", ""]
+      whole = json.loads((out / "index.json").read_text())
+      assert "OpenStreetMap" in whole["license"] and whole["regions"] == {"made-up": sorted(names), "neighbor": sorted(names)}
       index = Files._read((out / "index.json").read_bytes())
       assert set(index) == names and all(index[n]["sha256"] == hashlib.sha256((out / f"{n}.npz").read_bytes()).hexdigest() for n in names)

@@ -1,9 +1,10 @@
 """Keeps the map files of the squares around the car on the device: a few megabytes, about once a month.
 
-They come from the releases of this project on GitHub, which sees what squares are asked for, and so roughly in which region the car is. Nothing else is told.
+They come from github.com/nathanakalish/astralpilot-maps. GitHub sees what squares are asked for, and so roughly in which region the car is. Nothing else is
+told.
 
-"maps" is the release with the list of all squares. The squares themselves are in another one that the list names, a new one for each version of the maps: so
-the list always fits the files, however far the next version has come.
+The list of all squares is a file in that repository. It names the release the squares are in, a new one for each version of the maps: so the list always fits
+the files, however far the next version has come.
 """
 import contextlib
 import hashlib
@@ -20,8 +21,8 @@ from pathlib import Path
 from openpilot.astralpilot.maps.square import VERSION, Square, names_around
 from openpilot.common.swaglog import cloudlog
 
-URL = "https://github.com/nathanakalish/astralpilot/releases/download/"
-INDEX = "maps/index.json"
+INDEX = "https://raw.githubusercontent.com/nathanakalish/astralpilot-maps/main/index.json"
+SQUARES = "https://github.com/nathanakalish/astralpilot-maps/releases/download/"
 RELEASE = re.compile(r"maps-[0-9-]{10,20}")
 DIR = Path("/data/maps")
 REACH = 0.4  # deg of latitude, 44 km: the next square is there before the car is
@@ -32,9 +33,8 @@ LARGEST = 64 << 20  # bytes
 TIMEOUT = 20  # s
 
 
-def fetch(name: str) -> bytes:
-  """name: release/file"""
-  with urllib.request.urlopen(URL + name, timeout=TIMEOUT) as r:
+def fetch(url: str) -> bytes:
+  with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
     data = r.read(LARGEST + 1)
   if len(data) > LARGEST:
     raise ValueError("too large")
@@ -58,7 +58,8 @@ class Files:
     index = json.loads(data)
     if index["version"] != VERSION or not RELEASE.fullmatch(index["release"]):
       raise ValueError("made for another version")
-    return {str(name): {"from": f"{index['release']}/{name}.npz", "sha256": str(s["sha256"]), "size": int(s["size"])} for name, s in index["squares"].items()}
+    source = f"{SQUARES}{index['release']}/"
+    return {str(name): {"from": f"{source}{name}.npz", "sha256": str(s["sha256"]), "size": int(s["size"])} for name, s in index["squares"].items()}
 
   def path(self, name: str) -> Path:
     return self.folder / f"{name}.npz"

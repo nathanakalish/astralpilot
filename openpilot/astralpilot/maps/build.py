@@ -6,7 +6,7 @@
 """Makes the map files: PYTHONPATH=. uv run --script openpilot/astralpilot/maps/build.py <out folder> <extract.osm.pbf, or its URL>...
 
 The extracts are for example the states of the USA from download.geofabrik.de. All extracts that touch a square have to be there for it to be complete.
-.github/workflows/maps.yaml does it for the whole country. The result is a database derived from OpenStreetMap: © OpenStreetMap
+github.com/nathanakalish/astralpilot-maps does it for the whole country once a month. The result is a database derived from OpenStreetMap: © OpenStreetMap
 contributors, under the Open Database License (openstreetmap.org/copyright), and so are these files.
 """
 import argparse
@@ -26,7 +26,7 @@ import numpy as np
 import osmium  # ty: ignore[import-not-found]
 import shapely  # ty: ignore[import-not-found]
 
-from openpilot.astralpilot.maps.square import DEGREE, KINDS, MARGIN, METERS, ONE_WAY, SIDE, VERSION, Square, name_of
+from openpilot.astralpilot.maps.square import DEGREE, KINDS, LICENSE, MARGIN, METERS, ONE_WAY, SIDE, VERSION, Square, name_of
 
 KIND = {"motorway": "motorway", "trunk": "trunk", "primary": "primary", "secondary": "secondary", "tertiary": "tertiary", "unclassified": "minor",
         "residential": "minor", "living_street": "minor", "road": "minor", **dict.fromkeys((f"{k}_link" for k in KINDS[:5]), "link")}
@@ -59,6 +59,15 @@ def read_one_way(tags) -> int:
   return int(value != "no" and (tags.get("highway") in ("motorway", "motorway_link") or tags.get("junction") in ("roundabout", "circular")))
 
 
+def read_name(tags, kind: str) -> str:
+  """What the signs along the road say: a freeway's number, any other road's name"""
+  number = tags.get("ref", "").split(";")[0].strip()
+  if re.fullmatch(r"I \d+\w?", number):
+    number = number.replace(" ", "-")
+  name = " ".join(tags.get("name", "").split())
+  return (number or name) if kind in ("motorway", "trunk") else (name or number)
+
+
 @contextlib.contextmanager
 def on_disk(extract: str, folder: Path) -> Generator[str]:
   """Only while it is read: together they are too large to keep"""
@@ -74,8 +83,8 @@ def on_disk(extract: str, folder: Path) -> Generator[str]:
     path.unlink(missing_ok=True)
 
 
-def read(path: str) -> tuple[dict, int]:
-  """Roads by OpenStreetMap's number: points (1e-6 deg), numbers of the points, limits, kind. And the day the data is from"""
+def read(path: str) -> tuple[dict, str]:
+  """Roads by OpenStreetMap's number: points (1e-6 deg), numbers of the points, limits, kind, name. And the day the data is from"""
   roads = {}
   ways = osmium.FileProcessor(path, osmium.osm.NODE | osmium.osm.WAY).with_locations().with_filter(osmium.filter.EntityFilter(osmium.osm.WAY)) \
                                                                    .with_filter(osmium.filter.KeyFilter("highway"))
@@ -95,8 +104,8 @@ def read(path: str) -> tuple[dict, int]:
     refs = np.array([n[0] for n in nodes], np.int64)
     if along < 0:
       limits, points, refs = limits[::-1], points[::-1], refs[::-1]
-    roads[way.id] = (points, refs, limits, KINDS.index(kind) | (ONE_WAY if along else 0))
-  return roads, (datetime.date.fromisoformat(date[:10]) - datetime.date(1970, 1, 1)).days
+    roads[way.id] = (points, refs, limits, KINDS.index(kind) | (ONE_WAY if along else 0), read_name(way.tags, kind))
+  return roads, date[:10]
 
 
 def leave_out_points(roads: dict) -> dict:
@@ -127,7 +136,7 @@ def leave_out_points(roads: dict) -> dict:
 
   lengths = np.add.reduceat(keep, ends - lengths, dtype=int)
   parts = np.split(points[keep], np.cumsum(lengths)[:-1])
-  return {n: (part, limits, kind) for (n, (_, _, limits, kind)), part in zip(roads.items(), parts, strict=True)}
+  return {n: (part, *road[2:]) for (n, road), part in zip(roads.items(), parts, strict=True)}
 
 
 def squares_of(points: np.ndarray) -> set[tuple[int, int]]:
@@ -147,23 +156,31 @@ def write_part(folder: Path, extract: int, roads: dict) -> None:
     for square in squares_of(roads[number][0]):
       by_square[square].append(number)
   for square, numbers in by_square.items():
-    points, limits, kinds = zip(*(roads[n] for n in numbers), strict=True)
+    points, limits, kinds, names = zip(*(roads[n] for n in numbers), strict=True)
     np.savez(folder / f"{name_of(*square)}-{extract}.npz", square=square, numbers=numbers, lengths=[len(p) for p in points], points=np.concatenate(points),
-             limits=limits, kinds=kinds)
+             limits=limits, kinds=kinds, names=names)
 
 
-def put_together(parts: list[Path], date: int) -> Square:
+def put_together(parts: list[Path]) -> Square:
   roads: dict = {}
   for part in parts:
     with np.load(part) as z:
       south, west = z["square"].tolist()
-      for number, points, limits, kind in zip(z["numbers"].tolist(), np.split(z["points"], np.cumsum(z["lengths"])[:-1]), z["limits"], z["kinds"], strict=True):
+      for number, points, limits, kind, name in zip(z["numbers"].tolist(), np.split(z["points"], np.cumsum(z["lengths"])[:-1]), z["limits"], z["kinds"],
+                                                    z["names"].tolist(), strict=True):
         # a road on a border is in both extracts, and in one of them maybe only in part
         if number not in roads or len(points) > len(roads[number][0]):
-          roads[number] = (points, limits, kind)
-  points, limits, kinds = zip(*(roads[n] for n in sorted(roads)), strict=True)
+          roads[number] = (points, limits, kind, name)
+  points, limits, kinds, names = zip(*(roads[n] for n in sorted(roads)), strict=True)
   first = np.concatenate(([0], np.cumsum([len(p) for p in points])))
-  return Square(south, west, date, np.concatenate(points), first, np.array(limits), np.array(kinds))
+  different = ["", *sorted(set(names) - {""})]
+  number_of = {name: i for i, name in enumerate(different)}
+  return Square(south, west, np.concatenate(points), first, np.array(limits), np.array(kinds), different, np.array([number_of[n] for n in names]))
+
+
+def region_of(path: str) -> str:
+  """washington, for .../washington-latest.osm.pbf"""
+  return re.sub(r"(-latest)?\.osm(\.pbf)?$", "", path.rsplit("/", 1)[-1])
 
 
 def main() -> None:
@@ -173,7 +190,7 @@ def main() -> None:
   args = parser.parse_args()
   args.out.mkdir(parents=True, exist_ok=True)
 
-  index = {}
+  index, regions = {}, {}
   with tempfile.TemporaryDirectory(dir=args.out) as folder:
     parts, dates = Path(folder), []
     for i, path in enumerate(args.extracts):
@@ -183,15 +200,17 @@ def main() -> None:
       if roads:
         write_part(parts, i, leave_out_points(roads))
         dates.append(date)
-    for name in sorted({p.name.split("-")[0] for p in parts.iterdir()}):
-      square = put_together(sorted(parts.glob(f"{name}-*.npz")), min(dates))
+        regions[region_of(path)] = sorted(p.name.split("-")[0] for p in parts.glob(f"*-{i}.npz"))
+    for name in sorted({n for names in regions.values() for n in names}):
+      square = put_together(sorted(parts.glob(f"{name}-*.npz")))
       data = square.save()
       assert name == name_of(square.south, square.west) and len(Square.load(data).kinds) == len(square.kinds)
       (args.out / f"{name}.npz").write_bytes(data)
-      index[name] = {"date": square.date, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-      print(name, len(square.kinds), "roads", len(square.points), "points", round(len(data) / 1e6, 2), "MB", flush=True)
+      index[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+      print(name, len(square.kinds), "roads", len(square.points), "points", len(square.names), "names", round(len(data) / 1e6, 2), "MB", flush=True)
   release = datetime.datetime.now(datetime.UTC).strftime("maps-%Y-%m-%d-%H%M")  # where the squares go: see files.py
-  (args.out / "index.json").write_text(json.dumps({"version": VERSION, "release": release, "squares": index}, indent=1))
+  (args.out / "index.json").write_text(json.dumps({"license": LICENSE, "version": VERSION, "release": release, "date": min(dates), "regions": regions,
+                                                   "squares": index}, indent=1, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
-"""Which road the car is on, and what its limit is.
+"""Which road the car is on, and what its limit and name are.
 
 GPS is off by a few meters and roads run next to, above and across each other. So every road near the car has a share of the belief that it is the one, and each
 fix moves the shares: toward roads that are close and go where the car goes, and hardly ever to one that doesn't meet the road the car was on. What counts in
-the end is the limit, not the road: two halves of the same road with 35 mph are 35 mph.
+the end is the limit, not the road: two halves of the same road with 35 mph are 35 mph. The name goes the same way.
 """
 import dataclasses
 import math
@@ -46,6 +46,7 @@ class Matcher:
   def reset(self) -> None:
     self.belief: dict[int, float] = {}  # by road, -1 for none
     self.limit = 0  # mph, 0: not known
+    self.name = ""  # of the road, "" if it has none or it isn't sure which one it is
     self.last_t: float | None = None
     self._known = (0, 0.0)  # kind of the road the limit is from, and the direction there
     self._gap = 0.0  # m since then
@@ -138,6 +139,14 @@ class Matcher:
       new = fits_by_road
     total = sum(new.values())
     self.belief = {r: s / total for r, s in new.items() if s / total > 1e-6}
+
+    names: dict[str, float] = {}
+    for road, share in self.belief.items():
+      name = "" if road < 0 else self.square.name(road)
+      names[name] = names.get(name, 0.0) + share
+    likely = max(names, key=lambda n: names[n])
+    if names[likely] > SURE or names.get(self.name, 0.0) < KEEP:
+      self.name = likely if names[likely] > SURE else ""
 
     shares: dict[int, float] = {}
     along = dict(zip(roads.tolist(), forward.tolist(), strict=True))
