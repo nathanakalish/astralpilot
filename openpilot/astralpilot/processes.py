@@ -1,4 +1,6 @@
 """Astralpilot's own processes, added to openpilot's in system/manager/process_config.py."""
+from collections.abc import Iterable
+
 from opendbc.car.structs import car
 from openpilot.common.hardware import PC
 from openpilot.common.params import Params
@@ -22,7 +24,7 @@ def look_around(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("LookAround")
 
 
-def add_reasons(procs: list[ManagerProcess]) -> None:
+def add_reasons(procs: Iterable[ManagerProcess]) -> None:
   """For openpilot's own processes to run"""
   camerad = next(p for p in procs if p.name == "camerad")
   openpilots_own = camerad.should_run
