@@ -16,7 +16,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 CAR = "SUBARU_IMPREZA_2020"
 CP = interfaces[CAR].get_params(CAR, gen_empty_fingerprint(), [], alpha_long=True, is_release=False, docs=False).as_reader()
 CI = interfaces[CAR](CP)
-DELAY = 0.385
+DELAY = 0.385  # s, as openpilot measured it on this car
 
 
 class Wheel:
@@ -86,9 +86,14 @@ def uneven(angle) -> float:
   return float(np.std((rate - np.convolve(np.pad(rate, 40, "edge"), k, "valid"))[100:]))
 
 
-def off(out, wanted) -> float:
-  """m/s^2 from what was asked for DELAY ago"""
-  return float(np.sqrt(np.mean([(turn - wanted(k * DT_CTRL - DELAY))**2 for k, turn in enumerate(out[:, 0])])))
+def follows(v: float) -> float:
+  """s after the request, at this speed"""
+  return float(np.interp(v, sc.SLOW_SPEEDS, [sc.SLOW_FOLLOW_T, sc.FOLLOW_T]))
+
+
+def off(out, wanted, after: float) -> float:
+  """m/s^2 from what was asked for so many seconds ago"""
+  return float(np.sqrt(np.mean([(turn - wanted(k * DT_CTRL - after))**2 for k, turn in enumerate(out[:, 0])])))
 
 
 def bend(t: float) -> float:
@@ -103,7 +108,7 @@ class TestSteerControl(OpenpilotTestCase):
   def test_a_slow_bend_without_jerks(self):
     for v in (4.0, 6.0, 9.0, 14.0, 17.0, 20.0, 30.0):
       ours, commas = (drive(self.control(make), Wheel(v), bend, 16) for make in (SteerControl, LatControlTorque))
-      assert off(ours, bend) < min(0.06, off(commas, bend)), "it makes the turn that is asked for"
+      assert off(ours, bend, follows(v)) < min(0.06, off(commas, bend, DELAY)), "it makes the turn that is asked for"
       jerks = [uneven(r[:, 1]) for r in (ours, commas)]
       assert jerks[0] < max(0.25, 0.25 * jerks[1]), (v, jerks)
 
@@ -111,7 +116,7 @@ class TestSteerControl(OpenpilotTestCase):
     for v in (6.0, 10.0, 14.0, 17.0, 20.0):
       for friction, hold in ((0.09, 1.0), (0.18, 1.0), (0.13, 0.8), (0.13, 1.2)):
         out = drive(self.control(), Wheel(v, friction, hold), bend, 18)
-        assert off(out, bend) < 0.15 and np.abs(out[:, 0]).max() < 1.4, (v, friction, hold)
+        assert off(out, bend, follows(v)) < 0.15 and np.abs(out[:, 0]).max() < 1.4, (v, friction, hold)
         assert uneven(out[:, 1]) < 3.0 and np.ptp(out[-100:, 1]) < 0.5, "and it comes to rest"
 
   def test_the_trembling_of_what_is_asked_for(self):
@@ -120,7 +125,7 @@ class TestSteerControl(OpenpilotTestCase):
       wheel, rng = Wheel(v), np.random.default_rng(1)
       shakes = rng.normal(0.0, abs(wheel.turning(2.0)), 400)
       out = drive(self.control(), wheel, lambda t, shakes=shakes: bend(t) + shakes[int(t * 20)], 16)
-      assert np.abs(np.diff(out[:, 2])).max() < 0.15 and uneven(out[:, 1]) < 5.0 and off(out, bend) < 0.06, v
+      assert np.abs(np.diff(out[:, 2])).max() < 0.15 and uneven(out[:, 1]) < 5.0 and off(out, bend, follows(v)) < 0.06, v
 
   def test_taking_over_while_the_wheel_runs_back(self):
     """The driver has turned the wheel and lets it run back, the blinker goes out, and it steers on: from what is asked for now, not from what the wheel did"""
@@ -141,6 +146,15 @@ class TestSteerControl(OpenpilotTestCase):
       turn = min(1.2, abs(wheel.turning(25.0)))
       out = drive(self.control(), wheel, lambda t, turn=turn: turn * min(t / 2, 1.0), 40)
       assert np.ptp(out[-1500:, 1]) < 0.7, (v, np.ptp(out[-1500:, 1]))
+
+  def test_a_wheel_that_takes_more_or_less_than_expected(self):
+    """In a long bend it still gets to the turn that is asked for"""
+    for v in (9.0, 16.0, 27.0):
+      for holds in (0.75, 1.25):
+        wheel = Wheel(v, hold=holds)
+        turn = min(1.0, abs(wheel.turning(25.0)))
+        out = drive(self.control(), wheel, lambda t, turn=turn: turn * min(t / 2, 1.0), 20)
+        assert abs(out[-300:, 0].mean() - turn) < 0.03, (v, holds)
 
   def test_the_driver_lets_go(self):
     for v in (5.0, 9.0, 14.0):
@@ -188,9 +202,9 @@ class TestSteerControl(OpenpilotTestCase):
     control, VM = self.control(), VehicleModel(CP)
     n = len(control.requests)
     control.requests.extend((turn + change * (k - n + 1) * DT_CTRL) / v**2 for k in range(n))
-    there = control.request(DELAY - sc.LOOK_AHEAD_T)
+    there = control.request(follows(v) - sc.LOOK_AHEAD_T)
     control.frames = n
-    return (control.slow_torque if v < 13 else control.fast_torque)(v, there - VM.calc_curvature(math.radians(angle_behind), v, 0.0), 0.0, VM, DELAY)
+    return (control.slow_torque if v < 13 else control.fast_torque)(v, there - VM.calc_curvature(math.radians(angle_behind), v, 0.0), 0.0, VM)
 
   def test_friction_grows_with_the_turn(self):
     for v, friction in ((10.0, sc.SLOW_FRICTION), (25.0, 0.105)):
@@ -295,13 +309,26 @@ class TestSteerControl(OpenpilotTestCase):
       torque, angle, state = self.control().update(active, CS, VehicleModel(CP), NS(roll=f(0.01), angleOffsetDeg=f(1)), False, f(0.001), False, f(DELAY))
       assert type(torque) is float and angle == 0.0 and state.active is active
 
-  def test_any_delay(self):
-    for delay in (0.0, 0.1, 0.2, 0.7, 3.0):
-      control, wheel = self.control(), Wheel(14.0)
-      for _ in range(500):
-        CS = NS(vEgo=14.0, steeringAngleDeg=wheel.angle, steeringRateDeg=wheel.rate, steeringPressed=False)
-        wheel.step(control.update(True, CS, wheel.VM, NS(roll=0.0, angleOffsetDeg=0.0), False, 0.8 / 14.0**2, False, delay)[0])
-      assert abs(wheel.turning(wheel.angle) - 0.8) < 0.15, delay
+  def test_the_measured_delay_changes_nothing(self):
+    """It is measured on what this steering does. If the steering went by it, the two would drive each other up"""
+    def went(delay: float, v: float) -> list[float]:
+      control, wheel, params, torques = self.control(), Wheel(v), NS(roll=0.0, angleOffsetDeg=0.0), []
+      for k in range(500):
+        CS = NS(vEgo=v, steeringAngleDeg=wheel.angle, steeringRateDeg=wheel.rate, steeringPressed=False)
+        torques.append(control.update(True, CS, wheel.VM, params, False, bend(k * DT_CTRL) / v**2, False, delay)[0])
+        wheel.step(torques[-1])
+      return torques
+    for v in (8.0, 13.0, 25.0):
+      assert went(0.0, v) == went(DELAY, v) == went(3.0, v) == went(math.nan, v)
+
+  def test_the_turn_comes_soon_after_the_request(self):
+    """Later, and the car weaves: what the model asks for is an answer to where the car is"""
+    def ramps(t: float) -> float:
+      return 0.6 * math.sin(2 * math.pi * 0.2 * t)
+    for v in (16.0, 20.0, 27.0, 32.0):
+      out = drive(self.control(), Wheel(v), ramps, 30)
+      late = min(np.arange(0.0, 0.8, 0.01), key=lambda after, out=out: off(out[500:], lambda t: ramps(t + 5.0), after))
+      assert late <= sc.FOLLOW_T + 0.05, (v, late)
 
   def test_request(self):
     control = self.control()

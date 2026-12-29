@@ -36,7 +36,7 @@ FRICTION_MORE = 0.04
 MAX_TURN = 2.6  # m/s^2, as far as the two were measured
 # m/s^2 to ask for per m/s^2 of error. The slower, the more the wheel has to turn for it
 GAIN_SPEEDS = [15.0, 30.0]
-GAIN = [0.58, 0.26]
+GAIN = [0.58, 0.39]
 INTEGRAL_GAIN = [0.3, 0.6]  # 1/s, in town and above. In a long bend more would push the wheel through its friction, again and again
 MAX_INTEGRAL = 0.8  # m/s^2
 MAX_INTEGRAL_ERROR = 0.3  # m/s^2. A wheel that is far off, as after the driver has turned it, says nothing about what holds it
@@ -58,9 +58,13 @@ RATE_HOLD = 0.0022  # per deg/s
 ANGLE_GAIN = 0.012  # per deg
 
 LOOK_AHEAD_T = 0.2  # s from now, where the wheel is compared
+# How long after the model asks for a turn the wheel is to be there. It is not the delay openpilot measures and tells the model: that is measured on this
+# very steering, which would follow its own delay then, later from drive to drive
+FOLLOW_T = 0.2  # s
+SLOW_FOLLOW_T = 0.385  # s, in town
 RATE_RC = 0.03  # s
 CHANGE_T = 0.7  # s over which the change of the turn is measured, up to the latest request
-CHANGE_GAIN = 1.5  # s: a change of 0.1 m/s^3 overcomes the friction like an error of 0.15 m/s^2
+CHANGE_GAIN = 1.0  # s: a change of 0.1 m/s^3 overcomes the friction like an error of 0.1 m/s^2
 FULL_FRICTION = 0.25  # m/s^2 of the two together for all of it. Less is a share, or it would flip with every ripple
 
 # The car stays this far short of the turn for this long: that is all it can do, also with torque left. Then selfdrived may tell the driver
@@ -95,10 +99,10 @@ class SteerControl(LatControl):
     older = max(newer - 1, -len(self.requests))
     return self.requests[newer] + (self.requests[older] - self.requests[newer]) * (frames % 1)
 
-  def fast_torque(self, v: float, curvature: float, roll: float, VM, lat_delay: float) -> tuple[float, float, float]:
+  def fast_torque(self, v: float, curvature: float, roll: float, VM) -> tuple[float, float, float]:
     """Without the integral: what holds the wheel, what brings it there, and the error, in m/s^2"""
     v2, wanted = v**2, self.requests[-1]
-    error = (self.request(lat_delay - LOOK_AHEAD_T) - curvature - self.rate * LOOK_AHEAD_T) * v2
+    error = (self.request(FOLLOW_T - LOOK_AHEAD_T) - curvature - self.rate * LOOK_AHEAD_T) * v2
     change = (wanted - self.request(CHANGE_T)) * v2 / CHANGE_T
     net = wanted * v2 - roll * ACCELERATION_DUE_TO_GRAVITY
     turn = min(abs(net), MAX_TURN)
@@ -107,13 +111,13 @@ class SteerControl(LatControl):
     hold = float(np.interp(v, SPEEDS, HOLD))
     return hold * net * (1.0 - HOLD_LESS * turn), hold * float(np.interp(v, GAIN_SPEEDS, GAIN)) * error + friction, error
 
-  def slow_torque(self, v: float, curvature: float, roll: float, VM, lat_delay: float) -> tuple[float, float, float]:
+  def slow_torque(self, v: float, curvature: float, roll: float, VM) -> tuple[float, float, float]:
     """The same for town, by the angle of the wheel"""
     points = np.array(self.requests)[-round(LINE_T / self.dt):]
     if self.frames < len(points):  # the ones from before are the way the driver turned the wheel
       points[:-self.frames] = points[-self.frames]
     last, slope = line(points, self.dt)
-    wanted = last - slope * min(max(lat_delay - LOOK_AHEAD_T, 0.0), LINE_T)
+    wanted = last - slope * (SLOW_FOLLOW_T - LOOK_AHEAD_T)
     # Angles are to the side of the torque here, the car counts them the other way
     degrees = math.degrees(VM.get_steer_from_curvature(1e-3, v, 0.0)) / 1e-3
     angle, rate, behind = wanted * degrees, slope * degrees, (wanted - curvature) * degrees
@@ -146,15 +150,14 @@ class SteerControl(LatControl):
       return 0.0, 0.0, state
 
     # Curvatures are kept, and all of them taken at the speed of this moment: braking in a turn is no change of the wheel.
-    # The model asks for what is to be there lat_delay from now
     v, roll = CS.vEgo, float(params.roll)
     v2 = v**2
-    turning, setpoint = curvature * v2, self.request(lat_delay) * v2
     fast = float(np.interp(v, SLOW_SPEEDS, [0.0, 1.0]))
+    turning, setpoint = curvature * v2, self.request(SLOW_FOLLOW_T + (FOLLOW_T - SLOW_FOLLOW_T) * fast) * v2
     hold, correction, off = 0.0, 0.0, 0.0
     for share, control in ((fast, self.fast_torque), (1.0 - fast, self.slow_torque)):
       if share > 0.0:
-        parts = control(v, curvature, roll, VM, lat_delay)
+        parts = control(v, curvature, roll, VM)
         hold, correction, off = hold + share * parts[0], correction + share * parts[1], off + share * parts[2]
     i = float(np.interp(v, SPEEDS, HOLD)) * self.integral
     torque = hold + correction + i
