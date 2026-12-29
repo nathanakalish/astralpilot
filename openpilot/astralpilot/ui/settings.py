@@ -25,10 +25,10 @@ class AstralpilotLayout(NavScroller):
                                         description="Amber where Astralpilot means to slow down, and red while it brakes hard or for a stop.")
     self._path_colors.set_visible(lambda: ui_state.has_longitudinal_control)
     self._sign = BigMultiToggle("speed limit sign", SIGN_NAMES, select_callback=self._set_sign,
-                                description="The speed limit of the road you are on, from OpenStreetMap. In the USA only.\n" +
+                                description="The speed limit of the road you are on, from OpenStreetMap. In the USA and Canada only.\n" +
                                             "The map of your area is downloaded, a few megabytes a month.")
     self._street = BigParamControl("street name", "StreetName",
-                                   description="The name of the street for a moment when it changes, from OpenStreetMap. In the USA only.\n" +
+                                   description="The name of the street for a moment when it changes, from OpenStreetMap. In the USA and Canada only.\n" +
                                                "The map of your area is downloaded, a few megabytes a month.")
     self._scroller.add_widgets([self._theme, self._color_road, self._path_colors, self._sign, self._street, MapsButton()])
 

@@ -22,9 +22,14 @@ SIZES = (44, 38, 32)  # px, the largest that fits
 MIN_WIDTH = 160  # px. Next to the navigation there is no room
 
 # as on the signs. Only at the end of a name, or in front of it for the directions: there is a Street Road, and a North Avenue
-SHORT = {"Avenue": "Ave", "Boulevard": "Blvd", "Circle": "Cir", "Court": "Ct", "Drive": "Dr", "Expressway": "Expy", "Freeway": "Fwy", "Highway": "Hwy",
-         "Lane": "Ln", "Parkway": "Pkwy", "Place": "Pl", "Road": "Rd", "Square": "Sq", "Street": "St", "Terrace": "Ter", "Trail": "Trl", "Turnpike": "Tpke"}
+SHORT = {"Avenue": "Ave", "Boulevard": "Blvd", "Circle": "Cir", "Court": "Ct", "Crescent": "Cres", "Drive": "Dr", "Expressway": "Expy", "Freeway": "Fwy",
+         "Highway": "Hwy", "Lane": "Ln", "Parkway": "Pkwy", "Place": "Pl", "Road": "Rd", "Square": "Sq", "Street": "St", "Terrace": "Ter", "Trail": "Trl",
+         "Turnpike": "Tpke"}
 WAYS = {"North": "N", "South": "S", "East": "E", "West": "W", "Northeast": "NE", "Northwest": "NW", "Southeast": "SE", "Southwest": "SW"}
+# in a French name the kind of street comes first, and what is at its end is its name: Rue Court, Rue de la Place
+FRENCH = ("Allée", "Chemin", "Montée", "Promenade", "Rang", "Rue")
+FRENCH_BEFORE = ("de", "du", "des", "la")
+LIGATURES = {"Œ": "Oe", "œ": "oe", "Æ": "Ae", "æ": "ae"}  # what no decomposition takes apart
 
 
 def shorten(name: str) -> str:
@@ -32,7 +37,7 @@ def shorten(name: str) -> str:
   words = name.split()
   after = words.pop() if len(words) > 2 and words[-1] in WAYS else None  # 1st Avenue South
   before = words.pop(0) if len(words) > 2 and words[0] in WAYS else None
-  if len(words) > 1 and words[-1] in SHORT:
+  if len(words) > 1 and words[-1] in SHORT and words[-2] not in (FRENCH_BEFORE if len(words) > 2 else FRENCH):
     words[-1] = SHORT[words[-1]]
   return " ".join([*([WAYS[before]] if before else []), *words, *([WAYS[after]] if after else [])])
 
@@ -40,6 +45,9 @@ def shorten(name: str) -> str:
 def readable(name: str) -> str:
   """In letters the screen has: it would show a question mark for each of the others. Kūhiō Highway -> Kuhio Highway"""
   name = re.sub("[ʻʼ‘’]", "'", name)
+  for letter, two in LIGATURES.items():
+    if letter not in gui_app.font_chars:
+      name = name.replace(letter, two)
   return "".join(c if c in gui_app.font_chars else "".join(p for p in unicodedata.normalize("NFKD", c) if p in gui_app.font_chars) for c in name)
 
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from openpilot.astralpilot.maps.choice import chosen_regions
 from openpilot.astralpilot.maps.files import DIR, Files
 from openpilot.astralpilot.maps.matcher import Fix, Matcher
-from openpilot.astralpilot.maps.square import corner, name_of
+from openpilot.astralpilot.maps.square import corner, name_of, speed_of
 from openpilot.astralpilot.metering import Metering
 from openpilot.cereal import log, messaging
 from openpilot.common.constants import CV
@@ -79,7 +79,8 @@ class Daemon:
       self.place = (gps.latitude, gps.longitude)
       self.open(*self.place)
       fix = Fix(self.sm.logMonoTime[service] / 1e9, gps.latitude, gps.longitude, gps.bearingDeg, gps.speed, gps.horizontalAccuracy)
-      out.speedLimit = self.matcher.update(fix) * CV.MPH_TO_MS
+      number, out.speedLimitIsKmh = speed_of(self.matcher.update(fix))
+      out.speedLimit = number * (CV.KPH_TO_MS if out.speedLimitIsKmh else CV.MPH_TO_MS)
       out.roadName = self.matcher.name
       out.state = "noMap" if self.matcher.square is None else "noRoad" if self.matcher.off_the_map else "road"
     self.pm.send("astralpilotMap", msg)

@@ -1,4 +1,6 @@
-"""The road's speed limit as a small sign in the top right corner of the road view. Where it comes from: openpilot/astralpilot/maps."""
+"""The road's speed limit as a small sign in the top right corner of the road view. Where it comes from: openpilot/astralpilot/maps.
+
+It looks like the ones along the road and says the same number: mph in the USA, km/h in Canada, whatever the unit of the driver's own speed is."""
 import raylib_nb as rl
 
 from openpilot.astralpilot.ui.state import state
@@ -28,21 +30,22 @@ class SpeedLimitSign:
 
   def reset(self) -> None:
     self.limit = 0  # as shown
+    self.kmh = False
     self._shown_since = -SHOW_T
-    self._candidate = 0
+    self._candidate = (0, False)
     self._candidate_since = 0.0
     self._known_at = 0.0
     self._last: float | None = None
 
   @staticmethod
-  def _read() -> int:
-    """In the driver's unit, 0 without one"""
+  def _read() -> tuple[int, bool]:
+    """The number, 0 without one, and whether it is km/h"""
     if not ui_state.received_since_started('astralpilotMap') or not ui_state.sm.alive['astralpilotMap']:
-      return 0
-    limit = ui_state.sm['astralpilotMap'].speedLimit
-    if not 0.0 < limit < 60.0:
-      return 0
-    return round(limit * (CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH))
+      return 0, False
+    road = ui_state.sm['astralpilotMap']
+    if not 0.0 < road.speedLimit < 60.0:
+      return 0, False
+    return round(road.speedLimit * (CV.MS_TO_KPH if road.speedLimitIsKmh else CV.MS_TO_MPH)), road.speedLimitIsKmh
 
   def update(self, now: float, can_draw: bool = True) -> bool:
     """Whether the sign should be there"""
@@ -52,11 +55,11 @@ class SpeedLimitSign:
     limit = self._read()
     if limit != self._candidate:
       self._candidate, self._candidate_since = limit, now
-    if limit:
-      if limit == self.limit:
+    if limit[0]:
+      if limit == (self.limit, self.kmh):
         self._known_at = now
       elif now - self._candidate_since >= SETTLE_T:
-        self.limit, self._shown_since, self._known_at = limit, now, now
+        (self.limit, self.kmh), self._shown_since, self._known_at = limit, now, now
     elif now - self._known_at > FORGET_T:
       self.limit = 0
 
@@ -74,7 +77,12 @@ class SpeedLimitSign:
     x, y = rect.x + rect.width - MARGIN_RIGHT - WIDTH, rect.y + MARGIN_TOP
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, WIDTH, HEIGHT), 0.18, 8, white)
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(x + 3, y + 3, WIDTH - 6, HEIGHT - 6), 0.14, 8, 2, black)
-    number = (36, 31) if self.limit < 100 else (28, 35)
-    for text, font, size, top in (("SPEED", self._semi_bold, 14, 8), ("LIMIT", self._semi_bold, 14, 20), (str(self.limit), self._bold, *number)):
+    if self.kmh:
+      number = (36, 19) if self.limit < 100 else (28, 23)
+      lines = (("MAXIMUM", self._semi_bold, 9, 10), (str(self.limit), self._bold, *number), ("km/h", self._semi_bold, 14, 54))
+    else:
+      number = (36, 31) if self.limit < 100 else (28, 35)
+      lines = (("SPEED", self._semi_bold, 14, 8), ("LIMIT", self._semi_bold, 14, 20), (str(self.limit), self._bold, *number))
+    for text, font, size, top in lines:
       w = measure_text_cached(font, text, size).x
       rl.draw_text_ex(font, text, rl.Vector2(round(x + (WIDTH - w) / 2), y + top), size, 0, black)

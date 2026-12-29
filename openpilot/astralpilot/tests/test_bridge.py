@@ -643,7 +643,8 @@ class TestMaps(BridgeTest):
     assert do(this_device(self.params), "change_maps", {"regions": ["iowa"]}) is not None
 
   def test_choosing(self):
-    state = {"date": "2027-01-02", "whole": 400, "sizes": {"iowa": 8, "new-york": 20}, "size": 0, "here": 0, "trouble": "", "loading": False, "metered": True}
+    countries = {"usa": {"size": 400, "sizes": {"iowa": 8, "new-york": 20}}, "canada": {"size": 50, "sizes": {"nova-scotia": 4}}}
+    state = {"date": "2027-01-02", "countries": countries, "size": 0, "here": 0, "trouble": "", "loading": False, "metered": True}
     self.params.put("MapState", state, block=True)
     device = this_device(self.params)
 
@@ -651,8 +652,15 @@ class TestMaps(BridgeTest):
       described = choice.describe(self.params)
       assert described is not None
       return described
-    assert now()["state"] == "none" and now()["whole"] == {"id": "usa", "name": "Whole country", "size": 400, "chosen": False}
+    assert now()["state"] == "none" and now()["whole"] == {"id": "usa", "name": "All of the USA", "size": 400, "chosen": False}
     assert now()["regions"][1] == {"id": "new-york", "name": "New York", "size": 20, "chosen": False}
+    usa, canada = now()["countries"]
+    assert usa == {"name": "USA", "whole": now()["whole"], "regions": now()["regions"]}, "a bridge from before Canada looks for them where they were"
+    assert canada == {"name": "Canada", "whole": {"id": "canada", "name": "All of Canada", "size": 50, "chosen": False},
+                      "regions": [{"id": "nova-scotia", "name": "Nova Scotia", "size": 4, "chosen": False}]}
+    assert choice.region_name("newfoundland-and-labrador") == "Newfoundland and Labrador"
+    assert do(device, "change_maps", {"regions": ["canada", "nova-scotia"]}) is None and [r["chosen"] for r in now()["countries"][1]["regions"]] == [True]
+    assert do(device, "change_maps", {"regions": []}) is None
     for wrong in ({}, {"regions": "iowa"}, {"regions": ["atlantis"]}, {"regions": [5]}, {"regions": ["iowa"], "cellular": 1}, {"regions": ["iowa"], "x": 1}):
       assert do(device, "change_maps", wrong) is not None and choice.chosen_regions(self.params) == []
     assert do(device, "change_maps", {"regions": ["new-york", "iowa", "iowa"]}) is None
@@ -676,7 +684,8 @@ class TestMaps(BridgeTest):
              "squares": {"N40W102": {"size": 7, "sha256": "x"}, "N42W102": {"size": 9, "sha256": "x"}}}
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(choice.files, "DIR", Path(folder)):
       (Path(folder) / "index.json").write_text(json.dumps(index))
-      told = {"regions": [], "date": "2027-01-02", "whole": 16, "sizes": {"iowa": 7, "ohio": 9}, "size": 0, "here": 0, "trouble": "", "loading": False,
+      told = {"regions": [], "date": "2027-01-02", "countries": {"usa": {"size": 16, "sizes": {"iowa": 7, "ohio": 9}}}, "size": 0, "here": 0, "trouble": "",
+              "loading": False,
               "metered": True}
       self.params.put("MapState", told, block=True)
       device = this_device(self.params)

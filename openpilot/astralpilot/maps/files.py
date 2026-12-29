@@ -1,10 +1,10 @@
-"""Keeps map files on the device: the squares around the car, a few megabytes, and those of the states somebody has chosen.
+"""Keeps map files on the device: the squares around the car, a few megabytes, and those of the states and provinces somebody has chosen.
 
 They come from github.com/nathanakalish/astralpilot-maps, which has new ones about once a month. GitHub sees what squares are asked for, and so roughly in which
 region the car is. Nothing else is told.
 
 The list of all squares is a file in that repository. It names the release the squares are in, a new one for each version of the maps: so the list always fits
-the files, however far the next version has come.
+the files, however far the next version has come. The first versions knew only the USA: its states are where they look for them, Canada has a part of its own.
 """
 import contextlib
 import dataclasses
@@ -29,7 +29,8 @@ SQUARES = "https://github.com/nathanakalish/astralpilot-maps/releases/download/"
 RELEASE = re.compile(r"maps-[0-9-]{10,20}")
 REGION = re.compile(r"[a-z-]{2,40}")
 NAME = re.compile(r"[NS]\d\d[EW]\d{3}")  # of a square: it becomes a file
-WHOLE = "usa"  # all regions
+USA, CANADA = "usa", "canada"  # each stands for all of its regions
+COUNTRIES = (USA, CANADA)
 DIR = Path("/data/maps")
 REACH = 0.4  # deg of latitude, 44 km: the next square is there before the car is
 LOOK = 24 * 60 * 60  # s between two looks for newer files
@@ -61,7 +62,7 @@ class File:
 class Index:
   """What there is"""
   squares: dict[str, File] = dataclasses.field(default_factory=dict)
-  regions: dict[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+  countries: dict[str, dict[str, tuple[str, ...]]] = dataclasses.field(default_factory=dict)  # their regions, and the squares of each
   date: str = ""  # of the data
 
   @classmethod
@@ -71,14 +72,22 @@ class Index:
     if index["version"] != VERSION or not RELEASE.fullmatch(index["release"]):
       raise ValueError("made for another version")
     source = f"{SQUARES}{index['release']}/"
-    squares = {str(name): File(f"{source}{name}.npz", str(s["sha256"]), int(s["size"])) for name, s in index["squares"].items() if NAME.fullmatch(name)}
-    regions = {name: tuple(n for n in names if n in squares) for name, names in index["regions"].items() if REGION.fullmatch(name) and name != WHOLE}
-    return cls(squares, regions, str(index["date"])[:10])
+    parts = {USA: index, **({CANADA: index[CANADA]} if CANADA in index else {})}
+    squares = {str(name): File(f"{source}{name}.npz", str(s["sha256"]), int(s["size"]))
+               for part in parts.values() for name, s in part["squares"].items() if NAME.fullmatch(name)}
+    countries = {country: {name: tuple(n for n in names if n in squares) for name, names in part["regions"].items()
+                           if REGION.fullmatch(name) and name not in COUNTRIES} for country, part in parts.items()}
+    return cls(squares, {country: regions for country, regions in countries.items() if regions}, str(index["date"])[:10])
+
+  def squares_of(self, region: str) -> list[str] | None:
+    """None: no such region on the list"""
+    if region in self.countries:
+      return sorted({n for names in self.countries[region].values() for n in names})
+    return next((list(regions[region]) for regions in self.countries.values() if region in regions), None)
 
   def of(self, regions: Sequence[str]) -> list[str]:
     """Their squares, each once, in this order"""
-    names = [n for r in regions for n in (self.squares if r == WHOLE else self.regions.get(r, ()))]
-    return list(dict.fromkeys(names))
+    return list(dict.fromkeys(n for r in regions for n in self.squares_of(r) or ()))
 
 
 class Files:
@@ -214,7 +223,7 @@ class Files:
 
   def tidy(self, place: Place, regions: Sequence[str]) -> None:
     """Regions somebody took off the list go at once, but for what is around the car. Of the rest that nobody has chosen, the MOST last used ones stay"""
-    if not all(r in self.index.regions or (r == WHOLE and self.index.squares) for r in regions):
+    if any(self.index.squares_of(r) is None for r in regions):
       return  # without a list of what belongs to them nothing goes
     chosen = self.index.of(regions)
     stay = {*chosen, *(names_around(*place, REACH) if place is not None else ())}
@@ -234,6 +243,7 @@ class Files:
       return sum(self.index.squares[n].size for n in names)
     here = {p.stem for p in self.folder.glob("*.npz")}
     chosen = self.index.of(regions)
-    sizes = {r: size(names) for r, names in sorted(self.index.regions.items())}
-    return {"regions": list(regions), "date": self.index.date, "whole": size(self.index.squares), "sizes": sizes, "size": size(chosen),
+    countries = {c: {"size": size(self.index.of([c])), "sizes": {r: size(names) for r, names in sorted(regions.items())}}
+                 for c, regions in self.index.countries.items()}
+    return {"regions": list(regions), "date": self.index.date, "countries": countries, "size": size(chosen),
             "here": size(n for n in chosen if n in here), "trouble": self.trouble}

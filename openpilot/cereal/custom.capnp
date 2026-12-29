@@ -73,6 +73,7 @@ struct AstralpilotMap @0xb057204d7deadf3f {
   state @0 :State;
   speedLimit @1 :Float32;  # m/s, 0: not known
   roadName @2 :Text;  # empty without one
+  speedLimitIsKmh @3 :Bool;  # what the signs along this road say, else mph
 
   enum State {
     road @0;

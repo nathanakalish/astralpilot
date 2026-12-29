@@ -14,9 +14,9 @@ from openpilot.common.test import OpenpilotTestCase
 
 class TestSign(OpenpilotTestCase):
   def setUp(self):
-    self.map = NS(speedLimit=0.0)
+    self.map = NS(speedLimit=0.0, speedLimitIsKmh=False)
     sm = type("SM", (dict,), {"alive": {"astralpilotMap": True}})({"astralpilotMap": self.map})
-    self.ui, self.state = NS(sm=sm, is_metric=False, received_since_started=lambda s: True), NS(speed_limit_sign=ALWAYS)
+    self.ui, self.state = NS(sm=sm, received_since_started=lambda s: True), NS(speed_limit_sign=ALWAYS)
     for name, value in (("ui_state", self.ui), ("state", self.state)):
       patch = mock.patch.object(speed_limit, name, value)
       patch.start()
@@ -31,7 +31,10 @@ class TestSign(OpenpilotTestCase):
 
   def run_for(self, t: float, mph: float | None = None, can_draw: bool = True) -> float:
     """Seconds with this limit; how long the sign was there"""
-    self.map.speedLimit = (mph or 0.0) * CV.MPH_TO_MS
+    self.map.speedLimit, self.map.speedLimitIsKmh = (mph or 0.0) * CV.MPH_TO_MS, False
+    return self.go_on(t, can_draw)
+
+  def go_on(self, t: float, can_draw: bool = True) -> float:
     shown = 0
     for _ in range(round(t * 20)):
       self.now += 0.05
@@ -59,11 +62,19 @@ class TestSign(OpenpilotTestCase):
     self.run_for(FORGET_T + 1)
     assert self.run_for(30, 35) == approx(SHOW_T, abs=0.1), "a while without: new again"
 
-  def test_nonsense_and_units(self):
+  def test_nonsense(self):
     assert self.run_for(5, 0) == 0 and self.run_for(5, 500) == 0 and self.run_for(5, float("nan")) == 0
-    self.ui.is_metric = True
-    self.run_for(5, 25)
-    assert self.sign.limit == 40
+
+  def test_over_the_border(self):
+    self.start(WHEN_IT_CHANGES)
+    self.run_for(20, 50)
+    assert (self.sign.limit, self.sign.kmh) == (50, False)
+    self.map.speedLimit, self.map.speedLimitIsKmh = 50 * CV.KPH_TO_MS, True
+    assert self.go_on(60) == approx(SHOW_T, abs=0.1) and (self.sign.limit, self.sign.kmh) == (50, True), "the same number is another limit"
+    for number in range(10, 125, 5):
+      self.map.speedLimit = number * CV.KPH_TO_MS
+      self.go_on(1)
+      assert self.sign.limit == number, "as on the signs, in whatever unit the driver's own speed is"
 
   def test_the_daemon_is_gone(self):
     self.run_for(5, 30)

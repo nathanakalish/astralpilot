@@ -16,7 +16,7 @@ os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
 from openpilot.astralpilot.bridge import settings as bridge_settings
 from openpilot.astralpilot.maps.choice import chosen_regions
-from openpilot.astralpilot.maps.files import WHOLE
+from openpilot.astralpilot.maps.files import CANADA, USA
 from openpilot.astralpilot.ui import bridge, maps, speed_limit, theme
 from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
 from openpilot.astralpilot.ui.home import HomeLayout
@@ -296,13 +296,15 @@ class TestScreens(OpenpilotTestCase):
     self.addCleanup(state_on_disk.stop)
     page.show_event()
     self.draw(page)
-    assert params.get_bool("MapList") and page._info.value == "Loading the list..." and not page._toggles, "opening the page fetches the list"
-    params.put("MapState", {"regions": [], "sizes": {}, "trouble": "offline"}, block=True)
+    assert params.get_bool("MapList") and page._info.value == "Loading the list..." and not page._countries, "opening the page fetches the list"
+    params.put("MapState", {"regions": [], "countries": {}, "trouble": "offline"}, block=True)
     page._refresh()
     assert "needs a connection" in page._info.value
 
+    countries = {USA: {"size": 400_000_000, "sizes": {"iowa": 8_000_000, "new-york": 20_000_000}}, CANADA: {"size": 57_000_000, "sizes": {"yukon": 1_000_000}}}
+
     def look(**changes) -> str:
-      params.put("MapState", {"date": "2027-01-02", "whole": 400_000_000, "sizes": {"iowa": 8_000_000, "new-york": 20_000_000}, "size": 0, "here": 0,
+      params.put("MapState", {"date": "2027-01-02", "countries": countries, "size": 0, "here": 0,
                               "trouble": "", "loading": False, "metered": False, **changes}, block=True)
       page._refresh()
       button._next_refresh = 0.0
@@ -310,14 +312,23 @@ class TestScreens(OpenpilotTestCase):
       self.draw(button)
       return page._info.value
 
-    assert "Choose states" in look() and button.value == "around the car" and list(page._toggles) == [WHOLE, "iowa", "new-york"]
-    assert [t.value for t in page._toggles.values()] == ["400 MB", "8 MB", "20 MB"] and page._toggles["new-york"].text == "new york"
+    assert "Choose more" in look() and button.value == "around the car" and list(page._countries) == [USA, CANADA]
+    (usa, states), (canada, provinces) = page._countries.values()
+    toggles = states.toggles
+    assert (usa.text, usa.value, canada.text, canada.value) == ("USA", "400 MB", "canada", "57 MB")
+    assert list(toggles) == [USA, "iowa", "new-york"] and list(provinces.toggles) == [CANADA, "yukon"]
+    assert [t.value for t in toggles.values()] == ["400 MB", "8 MB", "20 MB"] and [t.text for t in toggles.values()] == ["all of the usa", "iowa", "new york"]
+    for country in (states, provinces):
+      country.show_event()
+      self.draw(country)
     page._toggle("new-york", True)
-    assert chosen_regions(params) == ["new-york"] and page._toggles["new-york"]._checked and not page._toggles["iowa"]._checked
-    page._toggle(WHOLE, True)
-    assert page._toggles["iowa"]._checked and not page._toggles["iowa"].enabled, "it is part of the whole country"
-    page._toggle(WHOLE, False)
-    assert not page._toggles["iowa"]._checked and page._toggles["iowa"].enabled
+    assert chosen_regions(params) == ["new-york"] and toggles["new-york"]._checked and not toggles["iowa"]._checked
+    assert (usa.value, canada.value) == ("new york", "57 MB")
+    page._toggle(USA, True)
+    assert toggles["iowa"]._checked and not toggles["iowa"].enabled, "it is part of the whole country"
+    assert not provinces.toggles["yukon"]._checked and provinces.toggles["yukon"].enabled and usa.value == "all of it"
+    page._toggle(USA, False)
+    assert not toggles["iowa"]._checked and toggles["iowa"].enabled
     assert "5 MB of 20 MB" in look(size=20_000_000, here=5_000_000) and button.value == "25% loaded" and not page._cellular.enabled
     assert "waits for Wi-Fi" in look(size=20_000_000, here=5_000_000, metered=True) and button.value == "waits for wi-fi"
     assert page._cellular.enabled and page._cellular.value == "15 MB to go"
@@ -328,17 +339,40 @@ class TestScreens(OpenpilotTestCase):
     assert not params.get_bool("MapsOverCellular"), "that was for new york, not for whatever comes next"
     for trouble, words in (("full", "No space"), ("offline", "Waits for a connection"), ("failed", "Waits for a connection")):
       assert words in look(size=28_000_000, here=5_000_000, trouble=trouble)
-    assert "All of it is here" in look(size=28_000_000, here=28_000_000) and button.value == "2 states"
-    page._toggle(WHOLE, True)
+    assert "All of it is here" in look(size=28_000_000, here=28_000_000) and button.value == "2 regions" == usa.value
+    page._toggle(USA, True)
     look(size=400_000_000, here=400_000_000)
-    assert button.value == "whole country"
-    assert chosen_regions(params) == ["new-york", "iowa", WHOLE] and page._toggles["iowa"]._checked and not page._toggles["iowa"].enabled
-    page._toggle(WHOLE, False)
-    assert chosen_regions(params) == ["new-york", "iowa"] and page._toggles["iowa"].enabled, "nobody took those off"
+    assert button.value == "all of the usa"
+    assert chosen_regions(params) == ["new-york", "iowa", USA] and toggles["iowa"]._checked and not toggles["iowa"].enabled
+    page._toggle("yukon", True)
+    look(size=401_000_000, here=401_000_000)
+    assert (button.value, canada.value) == ("2 regions", "yukon"), "one country, and one more"
+    page._toggle(CANADA, True)
+    look(size=457_000_000, here=457_000_000)
+    assert button.value == "all of the usa and all of canada" and not provinces.toggles["yukon"].enabled
+    page._toggle(CANADA, False)
+    page._toggle("yukon", False)
+    page._toggle(USA, False)
+    assert chosen_regions(params) == ["new-york", "iowa"] and toggles["iowa"].enabled, "nobody took those off"
+
+  def test_a_list_that_knows_more(self):
+    params, page = ui_state.params, maps.MapsLayout()
+    self.enterContext(mock.patch.object(maps.map_state.__globals__["files"], "DIR", Path("/nowhere")))
+    state = {"regions": [], "date": "2027-01-02", "size": 0, "here": 0, "trouble": "", "metered": False}
+    params.put("MapState", {**state, "whole": 400, "sizes": {"iowa": 8}}, block=True)
+    page.show_event()
+    self.draw(page)
+    assert not page._countries, "as an earlier version told it"
+    usa = {USA: {"size": 400, "sizes": {"iowa": 8}}}
+    for countries in (usa, {**usa, CANADA: {"size": 57, "sizes": {"yukon": 1}}}, usa):
+      params.put("MapState", {**state, "countries": countries}, block=True)
+      page._refresh()
+      self.draw(page)
+      assert set(page._countries) >= set(countries)
 
   def test_the_maps_pages_words_fit(self):
     page = maps.MapsLayout()
-    state = {"size": 2_600_000_000, "here": 1_500_000_000, "sizes": {"iowa": 1}}
+    state = {"size": 2_600_000_000, "here": 1_500_000_000, "countries": {USA: {"size": 1, "sizes": {"iowa": 1}}}}
     words = [maps.details({}, [], False), maps.details({}, [], False, "offline"), maps.details(state, [], False)]
     for more in ({}, {"metered": True}, {"trouble": "full"}, {"trouble": "failed"}, {"here": 2_600_000_000}):
       words.append(maps.details({**state, **more}, ["iowa"], False))

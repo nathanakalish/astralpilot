@@ -20,9 +20,9 @@ import numpy as np
 
 from openpilot.astralpilot.maps import daemon as daemon_py, files as files_py
 from openpilot.astralpilot.maps.daemon import Daemon, wanted
-from openpilot.astralpilot.maps.files import INDEX, MOST, SQUARES, WHOLE, Files, Index
+from openpilot.astralpilot.maps.files import CANADA, INDEX, MOST, SQUARES, USA, Files, Index
 from openpilot.astralpilot.maps.matcher import FORGET, GAP, Fix, Matcher
-from openpilot.astralpilot.maps.square import DEGREE, KINDS, METERS, ONE_WAY, VERSION, Square, corner, name_of, names_around
+from openpilot.astralpilot.maps.square import DEGREE, KINDS, KMH, METERS, ONE_WAY, VERSION, Square, corner, name_of, names_around, speed_of
 from openpilot.cereal import messaging
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
@@ -41,13 +41,13 @@ def place(north: float, east: float) -> tuple[float, float]:
 
 
 def make(*roads: tuple) -> Square:
-  """Each: points in m north and east, mph along and against it, kind, and maybe a name"""
+  """Each: points in m north and east, limits along and against it, kind, and maybe a name"""
   points = [np.rint(np.array([place(*p) for p in road[0]]) * DEGREE).astype(np.int32) for road in roads]
   first = np.concatenate(([0], np.cumsum([len(p) for p in points])))
   south, west = corner(LAT, LON)
   names = ["", *sorted({r[3] for r in roads if len(r) > 3})]
   named = np.array([names.index(r[3]) if len(r) > 3 else 0 for r in roads])
-  return Square(south, west, np.concatenate(points), first, np.array([r[1] for r in roads], np.uint8), np.array([r[2] for r in roads], np.uint8), names, named)
+  return Square(south, west, np.concatenate(points), first, np.array([r[1] for r in roads]), np.array([r[2] for r in roads], np.uint8), names, named)
 
 
 class Drive:
@@ -86,6 +86,16 @@ class TestSquare(OpenpilotTestCase):
     with np.load(io.BytesIO(data)) as z:
       assert b"OpenStreetMap contributors" in z["license"].tobytes()
     assert again.segments.tolist() == [0, 1, 3] and again.road_of_segment.tolist() == [0, 0, 1]
+
+  def test_kilometers_are_apart(self):
+    miles = make(([(0, 0), (500, 0)], (35, 30), PRIMARY)).save()
+    square = make(([(0, 0), (500, 0)], (35, 30), PRIMARY), ([(0, 9), (500, 9)], (KMH + 50, KMH + 110), PRIMARY), ([(0, 20), (500, 20)], (0, 0), MINOR))
+    data = square.save()
+    assert Square.load(data).limits.tolist() == [[35, 30], [KMH + 50, KMH + 110], [0, 0]]
+    with np.load(io.BytesIO(data)) as z, np.load(io.BytesIO(miles)) as only_miles:
+      assert z["limits"].tolist() == [[35, 30], [0, 0], [0, 0]], "a version that doesn't know them has no limit there, and not 50 mph"
+      assert "limits_kmh" not in only_miles.files, "and nothing changes for the others"
+    assert [speed_of(limit) for limit in (0, 35, KMH + 50)] == [(0, False), (35, False), (50, True)]
 
   def test_the_same_roads_make_the_same_file(self):
     roads = (([(0, 0), (500, 0)], (35, 30), PRIMARY, "Main Street"),)
@@ -128,6 +138,11 @@ class TestMatcher(OpenpilotTestCase):
     assert seen == ["Main Street", "2nd Avenue", ""], "not the ones it crosses, and none for a road without a name"
     drive.matcher.use(None)
     assert drive.matcher.name == ""
+
+  def test_over_the_border(self):
+    square = make(([(0, 0), (1000, 0)], (50, 50), PRIMARY), ([(1000, 0), (2000, 0)], (KMH + 50, KMH + 50), PRIMARY))
+    limits = Drive(square).go([(0, 0), (2000, 0)], off=3)[3:]
+    assert limits[0] == 50 and limits[-1] == KMH + 50 and np.count_nonzero(np.diff(limits)) == 1, "the same number, but not the same limit"
 
   def test_no_road_and_no_limit(self):
     assert not any(Drive(make(([(0, 500), (2000, 500)], (35, 35), PRIMARY))).go([(0, 0), (1000, 0)]))
@@ -244,12 +259,18 @@ class Server:
     self.files: dict[str, bytes] = {}
     self.publish(names, "maps-2027-01-03-0917")
 
-  def publish(self, names: tuple[str, ...], release: str) -> None:
+  def publish(self, names: tuple[str, ...], release: str, canada: tuple[str, ...] = (), shared: tuple[str, ...] = ()) -> None:
+    """canada: the ones among them with its roads. shared: and those of the USA"""
     self.release = release
     self.files |= {f"{SQUARES}{release}/{n}.npz": f"{n} {release}".encode() for n in names}
     squares = {n: {"size": len(d := self.files[f"{SQUARES}{release}/{n}.npz"]), "sha256": hashlib.sha256(d).hexdigest()} for n in names}
     regions = {"south": [n for n in names if n[1:3] < "40"], "north": [n for n in names if n[1:3] >= "40"], "empty": []}
-    self.files[INDEX] = json.dumps({"version": VERSION, "release": release, "date": "2027-01-02", "regions": regions, "squares": squares}).encode()
+    self.index: dict = {"version": VERSION, "release": release, "date": "2027-01-02", "regions": regions, "squares": squares}
+    if canada:
+      in_canada = {n: squares.pop(n) for n in canada if n not in shared}
+      self.index[CANADA] = {"regions": {"east": list(canada)}, "squares": in_canada}
+      self.index["regions"] = {r: [n for n in names if n in squares] for r, names in regions.items()}
+    self.files[INDEX] = json.dumps(self.index).encode()
 
   def __call__(self, name: str) -> bytes:
     self.asked.append(name)
@@ -260,10 +281,16 @@ class Server:
     return self.files[name]
 
 
+def enough_space():
+  """Wherever the tests run"""
+  return mock.patch.object(files_py.shutil, "disk_usage", lambda p: NS(free=1 << 40))
+
+
 class TestFiles(OpenpilotTestCase):
   FIRST, SECOND = "maps-2027-01-03-0917", "maps-2027-02-03-0917"
 
   def setUp(self):
+    self.enterContext(enough_space())
     folder = tempfile.TemporaryDirectory()
     self.addCleanup(folder.cleanup)
     self.folder, self.now = Path(folder.name) / "maps", 1000.0
@@ -407,7 +434,7 @@ class TestFiles(OpenpilotTestCase):
     index["squares"]["../outside"] = index["squares"]["N40W102"]
     self.server.files[INDEX] = json.dumps(index).encode()
     self.load(41.0, -101.0, metered=False)
-    assert "../outside" not in self.files.index.squares and "../outside" not in self.files.index.of([WHOLE])
+    assert "../outside" not in self.files.index.squares and "../outside" not in self.files.index.of([USA])
     assert {p.name for p in self.folder.iterdir()} == {"index.json", "N40W102.npz", "N40W102.sha256"}
 
   def test_fetch(self):
@@ -424,21 +451,40 @@ class TestFiles(OpenpilotTestCase):
     assert self.load(41.0, -101.0, metered=False, regions=("south",))
     assert self.server.asked[1:] == [f"{SQUARES}{self.SECOND}/{n}.npz" for n in ("N40W102", "N30W090", "N32W090")], "around the car first"
     d = self.files.describe(["south"])
-    assert d["here"] == d["size"] == d["sizes"]["south"] > 0 and d["whole"] == sum(d["sizes"].values()) and d["date"] == "2027-01-02" and d["trouble"] == ""
+    usa = d["countries"][USA]
+    assert d["here"] == d["size"] == usa["sizes"]["south"] > 0 and usa["size"] == sum(usa["sizes"].values()) and d["date"] == "2027-01-02"
+    assert d["trouble"] == "" and list(d["countries"]) == [USA]
     assert d["regions"] == ["south"], "whoever reads it can tell whether that is still what was chosen"
-    assert self.load(41.0, -101.0, metered=False, regions=("south", WHOLE)), "all of it, and nothing twice"
+    assert self.load(41.0, -101.0, metered=False, regions=("south", USA)), "all of it, and nothing twice"
     assert len(self.server.asked) == 5
     assert not self.load(41.0, -101.0, metered=False, regions=("empty",))
     assert sorted(p.stem for p in self.folder.glob("*.npz")) == ["N40W102"], "taken off the list: gone, but for what is around the car"
+
+  def test_two_countries(self):
+    self.server.publish(("N30W090", "N40W102", "N42W102", "N44W102"), self.SECOND, canada=("N42W102", "N44W102"), shared=("N42W102",))
+    assert self.load(31.0, -89.0, metered=False, regions=(CANADA,)) and self.files.index.of([USA]) == ["N30W090", "N40W102", "N42W102"]
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == ["N30W090", "N42W102", "N44W102"], "around the car, and all of Canada"
+    d = self.files.describe([CANADA])
+    assert list(d["countries"]) == [USA, CANADA] and d["here"] == d["size"] == d["countries"][CANADA]["size"] == d["countries"][CANADA]["sizes"]["east"]
+    assert self.load(31.0, -89.0, metered=False, regions=(CANADA, USA)) and self.server.asked[-1].endswith("/N40W102.npz"), "what both have comes once"
+    assert len(self.server.asked) == 5 and self.files.describe([CANADA, USA])["size"] == sum(f.size for f in self.files.index.squares.values())
+    self.load(31.0, -89.0, metered=False, regions=(USA,))
+    assert sorted(p.stem for p in self.folder.glob("*.npz")) == ["N30W090", "N40W102", "N42W102"], "what both have stays for the other one"
+
+  def test_a_list_from_before_canada(self):
+    self.load(41.0, -101.0, metered=False, regions=("south",))
+    self.files.tidy((41.0, -101.0), ("south", CANADA))
+    self.files.tidy((41.0, -101.0), (CANADA,))
+    assert self.files.path("N30W090").exists(), "it doesn't say what belongs to it: nothing goes"
 
   def test_nothing_goes_without_a_list(self):
     self.load(41.0, -101.0, metered=False, regions=("south", "north"))
     there = sorted(p.stem for p in self.folder.glob("*.npz"))
     index = self.files.index
-    self.files.index = Index(index.squares, {"south": index.regions["south"]}, index.date)
+    self.files.index = Index(index.squares, {USA: {"south": index.countries[USA]["south"]}}, index.date)
     self.files.tidy((41.0, -101.0), ("south", "north"))
     self.files.index = Index()
-    self.files.tidy((41.0, -101.0), (WHOLE,))
+    self.files.tidy((41.0, -101.0), (USA,))
     assert sorted(p.stem for p in self.folder.glob("*.npz")) == there
 
   def test_what_is_around_the_car_never_goes(self):
@@ -495,6 +541,7 @@ class TestFiles(OpenpilotTestCase):
 
 class TestDaemon(OpenpilotTestCase):
   def setUp(self):
+    self.enterContext(enough_space())
     folder = tempfile.TemporaryDirectory()
     self.addCleanup(folder.cleanup)
     self.folder, self.params, self.now = Path(folder.name), Params(), 100.0
@@ -530,7 +577,11 @@ class TestDaemon(OpenpilotTestCase):
     self.put_map(45)  # a newer file, with the number of the last one, as it happens on some disks
     for i in range(40, 80):
       m = self.drive(6.0 * i)
-    assert abs(m.speedLimit - 45 * CV.MPH_TO_MS) < 1e-3 and m.roadName == "Main Street"
+    assert abs(m.speedLimit - 45 * CV.MPH_TO_MS) < 1e-3 and m.roadName == "Main Street" and not m.speedLimitIsKmh
+    self.put_map(KMH + 50)
+    for i in range(80, 120):
+      m = self.drive(6.0 * i)
+    assert abs(m.speedLimit - 50 * CV.KPH_TO_MS) < 1e-3 and m.speedLimitIsKmh
     m = self.drive(500, fix=False)
     assert str(m.state) == "noPosition" and m.speedLimit == 0.0
 
@@ -696,6 +747,10 @@ class TestBuild(OpenpilotTestCase):
                            ({"maxspeed": "signals"}, (0, 0)), ({}, (0, 0)), ({"maxspeed": "25 mph", "maxspeed:backward": "35 mph"}, (25, 35)),
                            ({"maxspeed:forward": "40 mph"}, (40, 0)), ({"maxspeed": "95 mph"}, (0, 0))):
       assert read_limits(tags) == expected, tags
+    for value, expected in (("50", KMH + 50), ("110 km/h", KMH + 110), ("25", KMH + 25), ("35", 0), ("130", 0), ("5", 0), ("35 mph", 35), ("CA:ON:urban", 0),
+                            ("50;30", 0), ("90-110", 0), ("", 0)):
+      assert read_limits({"maxspeed": value}, canada=True) == (expected, expected), value
+    assert read_limits({"maxspeed": "50 km/h"}) == (0, 0)
     for tags, expected in (({"oneway": "yes"}, 1), ({"oneway": "-1"}, -1), ({"highway": "motorway"}, 1), ({"highway": "motorway", "oneway": "no"}, 0),
                            ({"junction": "roundabout"}, 1), ({"highway": "primary"}, 0),
                            ({"highway": "motorway", "oneway": "reversible"}, 0)):
@@ -708,7 +763,16 @@ class TestBuild(OpenpilotTestCase):
                                  ({"ref": "NE 92"}, "trunk", "NE 92"), ({"ref": "CR 5\nCR 6"}, "minor", "CR 5 CR 6"),
                                  ({}, "minor", ""), ({"name": "Ramp"}, "link", "Ramp")):
       assert read_name(tags, kind) == expected, tags
-    assert region_of("https://example.com/us/new-york-latest.osm.pbf") == "new-york" == region_of("new-york.osm.pbf")
+    for tags, kind, region, expected in (({"ref": "401", "name": "Some Freeway"}, "motorway", "ontario", "Hwy 401"),
+                                         ({"ref": "7"}, "primary", "ontario", "Hwy 7"),
+                                         ({"ref": "20;55"}, "motorway", "quebec", "Autoroute 20"), ({"ref": "138"}, "trunk", "quebec", "Route 138"),
+                                         ({"ref": "138", "name": "Rue Principale"}, "primary", "quebec", "Rue Principale"),
+                                         ({"ref": "QEW", "name": "Queen Elizabeth Way"}, "motorway", "ontario", "QEW"),
+                                         ({"ref": "CN 3", "name": "Crowsnest Highway"}, "trunk", "british-columbia", "Crowsnest Highway"),
+                                         ({"ref": "YH 16"}, "trunk", "alberta", "YH 16"), ({"ref": "somebody@example.com"}, "secondary", "quebec", "")):
+      assert read_name(tags, kind, region) == expected, tags
+    assert region_of("https://example.com/us/new-york-latest.osm.pbf") == ("new-york", False) == region_of("new-york.osm.pbf")
+    assert region_of("https://example.com/canada/nova-scotia-latest.osm.pbf") == ("nova-scotia", True) == region_of("/maps/canada/nova-scotia.osm.pbf")
 
   def test_leaves_out_only_what_is_straight(self):
     from openpilot.astralpilot.maps.build import PRECISION, leave_out_points
@@ -769,5 +833,35 @@ class TestBuild(OpenpilotTestCase):
       whole = json.loads((out / "index.json").read_text())
       assert "OpenStreetMap" in whole["license"] and whole["regions"] == {"made-up": sorted(names), "neighbor": sorted(names)}
       index = Index.read((out / "index.json").read_bytes())
-      assert set(index.squares) == names == set(index.of(["neighbor"]))
+      assert set(index.squares) == names == set(index.of(["neighbor"])) and list(index.countries) == [USA] and "canada" not in whole
       assert all(index.squares[n].sha256 == hashlib.sha256((out / f"{n}.npz").read_bytes()).hexdigest() for n in names)
+
+  def test_both_countries(self):
+    from openpilot.astralpilot.maps import build
+    nodes = {1: place(0, 0), 2: place(0, 500), 3: place(500, 0), 4: place(500, 500), 5: (43.0, -101.0), 6: (43.001, -101.0), 7: (39.0, -101.0),
+             8: (39.001, -101.0)}
+
+    def extract(ways: dict) -> str:
+      return "<osm version='0.6'>" + "".join(f"<node id='{n}' lat='{lat:.7f}' lon='{lon:.7f}'/>" for n, (lat, lon) in nodes.items()) + \
+             "".join(f"<way id='{w}'>" + "".join(f"<nd ref='{n}'/>" for n in refs) + "<tag k='highway' v='trunk'/>" +
+                     "".join(f"<tag k='{k}' v='{v}'/>" for k, v in tags.items()) + "</way>" for w, (refs, tags) in ways.items()) + "</osm>"
+    # along the border both extracts have what is on the other side
+    border = {10: ((1, 2), {"maxspeed": "50", "ref": "3"}), 11: ((3, 4), {"maxspeed": "35 mph", "ref": "US 6"}), 12: ((1, 3), {"maxspeed": "25"})}
+    with tempfile.TemporaryDirectory() as folder:
+      out = Path(folder) / "out"
+      for path, ways in (("us/ohio.osm", {**border, 20: ((7, 8), {"maxspeed": "50"})}),
+                         ("canada/ontario.osm", {**border, 30: ((5, 6), {"maxspeed": "25"}), 31: ((1, 4), {"maxspeed": "80"})})):
+        (Path(folder) / path).parent.mkdir()
+        (Path(folder) / path).write_text(extract(ways))
+      with mock.patch("sys.argv", ["build", str(out), str(Path(folder) / "us/ohio.osm"), str(Path(folder) / "canada/ontario.osm")]):
+        build.main()
+      squares = {p.stem: Square.load(p.read_bytes()) for p in out.glob("*.npz")}
+      assert set(squares) == {"N38W102", "N40W102", "N42W102"}
+      assert squares["N40W102"].limits.tolist() == [[KMH + 50] * 2, [35] * 2, [0] * 2, [KMH + 80] * 2], "in order of their numbers, each once"
+      assert [squares["N40W102"].name(i) for i in range(4)] == ["Hwy 3", "US 6", "", ""]
+      assert squares["N42W102"].limits.tolist() == [[KMH + 25] * 2] and squares["N38W102"].limits.tolist() == [[0, 0]]
+      whole = json.loads((out / "index.json").read_text())
+      assert whole["regions"] == {"ohio": ["N38W102", "N40W102"]} and set(whole["squares"]) == {"N38W102", "N40W102"}, "for versions that only know the USA"
+      assert whole["canada"]["regions"] == {"ontario": ["N40W102", "N42W102"]} and set(whole["canada"]["squares"]) == {"N42W102"}
+      index = Index.read((out / "index.json").read_bytes())
+      assert set(index.squares) == set(squares) and index.of([CANADA]) == ["N40W102", "N42W102"] and index.of([USA]) == ["N38W102", "N40W102"]

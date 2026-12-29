@@ -5,6 +5,7 @@
   points   latitude and longitude of every road's points, 1e-6 deg, each less the one before it
   lengths  points per road
   limits   mph along the road and against it, 0: not known
+  limits_kmh  the same for roads whose signs say km/h. They have 0 in limits. Only there if the square has such roads
   kinds    KINDS, and ONE_WAY for the ones that are
   names    all different ones, a line for each. The first is empty
   named    which of them each road has
@@ -28,11 +29,17 @@ METERS = 111_320.0  # per degree of latitude
 LICENSE = "© OpenStreetMap contributors, under the Open Database License (ODbL) 1.0: https://www.openstreetmap.org/copyright"
 KINDS = ("motorway", "trunk", "primary", "secondary", "tertiary", "minor", "link")
 ONE_WAY = 128
+KMH = 256  # added to a limit in km/h: 50 is 50 mph, KMH + 50 is 50 km/h
 
 
 def corner(lat: float, lon: float) -> tuple[int, int]:
   """The southwest one of the square this is in"""
   return math.floor(lat / SIDE) * SIDE, math.floor(lon / SIDE) * SIDE
+
+
+def speed_of(limit: int) -> tuple[int, bool]:
+  """The number on the sign, and whether it is km/h"""
+  return (limit - KMH, True) if limit > KMH else (limit, False)
 
 
 def name_of(south: int, west: int) -> str:
@@ -52,7 +59,7 @@ class Square:
   west: int
   points: np.ndarray  # n x 2, 1e-6 deg
   first: np.ndarray  # of each road's points, and the end of the last
-  limits: np.ndarray  # roads x 2, mph
+  limits: np.ndarray  # roads x 2, mph, or KMH + km/h
   kinds: np.ndarray
   names: list[str]
   named: np.ndarray
@@ -89,6 +96,9 @@ class Square:
               "points": np.diff(self.points, axis=0, prepend=np.zeros((1, 2), np.int32)).astype(np.int32),
               "lengths": np.diff(self.first).astype(np.uint16), "limits": self.limits.astype(np.uint8), "kinds": self.kinds.astype(np.uint8),
               "names": text("\n".join(self.names)), "named": self.named.astype(np.uint32)}
+    kmh = self.limits > KMH
+    if kmh.any():  # apart from the others: a version that doesn't know them must not take them for mph
+      arrays |= {"limits": np.where(kmh, 0, self.limits).astype(np.uint8), "limits_kmh": np.where(kmh, self.limits - KMH, 0).astype(np.uint8)}
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
       for key, array in arrays.items():
@@ -106,7 +116,10 @@ class Square:
         if version != VERSION:
           raise ValueError(f"version {version}")
         names, named = z["names"].tobytes().decode().split("\n"), z["named"]
-        points, lengths, limits, kinds = np.cumsum(z["points"], axis=0, dtype=np.int32), z["lengths"].astype(np.int32), z["limits"], z["kinds"]
+        points, lengths, limits, kinds = np.cumsum(z["points"], axis=0, dtype=np.int32), z["lengths"].astype(np.int32), z["limits"].astype(np.int32), z["kinds"]
+        if "limits_kmh" in z.files:
+          kmh = z["limits_kmh"].astype(np.int32)
+          limits = np.where(kmh > 0, KMH + kmh, limits)
     except Exception as e:  # numpy, zipfile and zlib each have some of their own
       raise ValueError("not a map file") from e
     first = np.concatenate(([0], np.cumsum(lengths))).astype(np.int32)

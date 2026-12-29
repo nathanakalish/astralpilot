@@ -45,7 +45,7 @@ class Matcher:
 
   def reset(self) -> None:
     self.belief: dict[int, float] = {}  # by road, -1 for none
-    self.limit = 0  # mph, 0: not known
+    self.limit = 0  # as in Square: mph, or KMH + km/h. 0: not known
     self.name = ""  # of the road, "" if it has none or it isn't sure which one it is
     self.last_t: float | None = None
     self._known = (0, 0.0)  # kind of the road the limit is from, and the direction there
@@ -102,7 +102,7 @@ class Matcher:
     return {(lat, lon) for lat, lon in points[near].tolist()}
 
   def update(self, fix: Fix) -> int:
-    """The limit in mph, 0 if it isn't known"""
+    """The limit, as in Square, 0 if it isn't known"""
     if self.last_t is not None and not 0.0 <= fix.t - self.last_t < FORGET:
       self.reset()
     if self.square is None or not self.square.has(fix.lat, fix.lon, more=MARGIN):

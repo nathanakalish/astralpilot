@@ -10,9 +10,9 @@ Astralpilot 0.1 (2026-12-26)
 * Pleiades, a theme for the comma four: a star cluster behind the home screen, and its color, between blue and purple, in place of green while driving
 * The road stays in color while Astralpilot drives
 * Path colors on the comma four, for cars whose gas and brakes Astralpilot controls: amber where it means to slow down, red while it brakes hard or for a stop, white while you have the gas
-* A speed limit sign on the comma four, with the limits from OpenStreetMap, in the USA only: never, when it changes, or always. Never until you choose
-* The name of the street on the comma four, for a moment when it changes, in the USA only. Off until you switch it on
-* Maps for drives without a signal: the map around the car loads by itself, and in the settings you can load states or the whole country beforehand
+* A speed limit sign on the comma four, with the limits from OpenStreetMap, in the USA and Canada: never, when it changes, or always. It looks like the signs along the road, SPEED LIMIT in mph or MAXIMUM in km/h. Never until you choose
+* The name of the street on the comma four, for a moment when it changes, in the USA and Canada. Off until you switch it on
+* Maps for drives without a signal: the map around the car loads by itself, and in the settings you can load states, provinces or a whole country beforehand
 * Tailscale in the network settings: a private network for your own devices, to reach the comma over SSH from anywhere. Off until you switch it on
 * A bridge in the network settings: scan the code of an Astralpilot Bridge, a program for your own server, and it keeps all your drives, and lets you change settings, choose maps and update the comma from its page. Off until you do
 * An About page at the end of the settings

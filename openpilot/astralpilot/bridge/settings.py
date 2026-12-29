@@ -102,10 +102,10 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     Setting("PathColors", "path colors", "Amber where Astralpilot means to slow down, and red while it brakes hard or for a stop.",
             shown=lambda d: d.controls_speed),
     Setting("SpeedLimitSign", "speed limit sign",
-            "The speed limit of the road you are on, from OpenStreetMap. In the USA only.\n" +
+            "The speed limit of the road you are on, from OpenStreetMap. In the USA and Canada only.\n" +
             "The map of your area is downloaded, a few megabytes a month.", options=("never", "when it changes", "always")),
     Setting("StreetName", "street name",
-            "The name of the street for a moment when it changes, from OpenStreetMap. In the USA only.\n" +
+            "The name of the street for a moment when it changes, from OpenStreetMap. In the USA and Canada only.\n" +
             "The map of your area is downloaded, a few megabytes a month."),
     Setting("IsMetric", "use metric units", ""),
   )),

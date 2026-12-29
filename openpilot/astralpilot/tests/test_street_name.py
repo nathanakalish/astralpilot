@@ -19,13 +19,16 @@ class TestWords(OpenpilotTestCase):
     for name, short in (("Main Street", "Main St"), ("Northeast 45th Street", "NE 45th St"), ("1st Avenue South", "1st Ave S"), ("Street Road", "Street Rd"),
                         ("North Avenue", "North Ave"), ("I-80", "I-80"), ("Broadway", "Broadway"), ("Avenue", "Avenue"), ("", ""), ("West Main", "West Main"),
                         ("East West Highway", "E West Hwy"), ("Lake Drive East", "Lake Dr E"), ("Avenue of the Stars", "Avenue of the Stars"),
-                        ("South Street", "South St"), ("Señor  Way", "Señor Way")):
+                        ("South Street", "South St"), ("Señor  Way", "Señor Way"), ("Rue de la Place", "Rue de la Place"), ("Rue Court", "Rue Court"),
+                        ("Rue Main Street", "Rue Main St"), ("Rue Sainte-Catherine Ouest", "Rue Sainte-Catherine Ouest"), ("Avenue Road", "Avenue Rd"),
+                        ("Silver Rose Crescent", "Silver Rose Cres")):
       assert shorten(name) == short, name
 
   def test_letters_the_screen_does_not_have(self):
     with mock.patch.object(type(street_name.gui_app), "font_chars", new_callable=mock.PropertyMock, return_value=set(map(chr, range(32, 127))) | {"ñ"}):
       for name, shown in (("Kūhiō Highway", "Kuhio Highway"), ("Aliʻi Drive", "Ali'i Drive"), ("St. Mary’s Road", "St. Mary's Road"),
-                          ("Peña Boulevard", "Peña Boulevard"), ("Ünïcode Way", "Unicode Way"), ("大道", ""), ("I-80", "I-80")):
+                          ("Peña Boulevard", "Peña Boulevard"), ("Ünïcode Way", "Unicode Way"), ("大道", ""), ("I-80", "I-80"),
+                          ("Chemin de l’Œuvre", "Chemin de l'Oeuvre"), ("Rue Noël", "Rue Noel"), ("ᓅᒧᔅ Route du Nord", " Route du Nord")):
         assert readable(name) == shown
 
 
