@@ -4,7 +4,7 @@ Astralpilot 0.1 (2026-12-26)
 * Steering made for this car's wheel and its friction, without jerks. It lets go in time where the power steering would fault, and tells you when a turn is too tight for it. One lane change per signal. It pauses while you signal for a turn under 25 mph
 * Lane centering: a light pull to the middle of the lane and off its lines, where the driving model picks its own place. Off until you switch it on
 * Gas and brakes, as alpha longitudinal: closer following at low speed, early and even braking, soft stops, and set speeds from 5 mph. Off until you switch it on, and the car's own emergency braking is off with it
-* Match the speedometer: the set speed goes by the car's own speedometer, which shows 1% less than the wheels, and so does the speed on the screen. Off until you switch it on
+* Match the speedometer: the set speed goes by the car's own speedometer, and so does the speed on the screen. Off until you switch it on
 * Steering without cruise: it stays on after you brake, and a tap on the wheel on the screen switches only the steering. Off until you switch it on
 * A name, a star and a version of its own
 * Pleiades, a theme for the comma four: a star cluster behind the home screen, and its color, between blue and purple, in place of green while driving

@@ -85,7 +85,7 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     Setting("BlinkerPausesSteering", "pause steering with the blinker", "Let go of the wheel while one blinker is on under 25 mph (40 km/h).",
             only_off=True, shown=lambda d: d.own_driving),
     Setting("MatchSpeedometer", "match the speedometer",
-            "Drive the set speed by your car's own speedometer, which shows 1% less than the wheels.\n" +
+            "Drive the set speed by your car's own speedometer, which may show a little less than Astralpilot measures.\n" +
             "The speed on the comma is the speedometer's too.", only_off=True, shown=lambda d: d.own_driving and d.controls_speed),
     Setting("AlwaysOnDM", "always-on driver monitor", "Monitor the driver even when Astralpilot is not engaged.", lock="AlwaysOnDMLock"),
     Setting("IsLdwEnabled", "lane departure warnings",
