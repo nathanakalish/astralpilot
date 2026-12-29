@@ -70,7 +70,7 @@ class Requests:
     self.waiter, self.teller, self.speaker = (Bridge(pairing, about) for _ in range(3))
     self.live = Live()
     self.look = Look(params, lambda: Bridge(pairing, about))
-    self.wifi = Wifi(lambda: self.reach(Bridge(pairing, about)))
+    self.wifi = Wifi(lambda: self.reach(Bridge(pairing, about)), self.waiter.interrupt)
     self.told: dict | None = None
     self.network = Network(params)
     self.stopped = threading.Event()
@@ -121,8 +121,11 @@ class Requests:
       bridge.close()
 
   def speak(self) -> None:
+    driving = not self.params.get_bool("IsOffroad")
+    self.wifi.rest(driving)
+    if driving:
+      self.look.drove()
     self.live.step(self.speaker)
-    self.wifi.rest()
 
   def do(self, device: Device, what: str, values: dict) -> str | None:
     """Returns why not"""

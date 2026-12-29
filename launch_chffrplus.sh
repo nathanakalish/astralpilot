@@ -27,6 +27,8 @@ function agnos_init {
 
 # Astralpilot goes back to the version before by itself when an update doesn't get going. See openpilot/astralpilot/updates/guard.sh
 function watch_update {
+  # the power went before the version before was in its place
+  [ -x /data/safe_staging/old_openpilot/openpilot/astralpilot/updates/guard.sh ] && /data/safe_staging/old_openpilot/openpilot/astralpilot/updates/guard.sh keep
   [ -x /data/updates/guard.sh ] && setsid /data/updates/guard.sh watch > /dev/null 2>&1 < /dev/null &
 }
 
@@ -50,7 +52,7 @@ function launch {
     if [ $? -eq 0 ]; then
       echo "${DIR} has been modified, skipping overlay update installation"
     else
-      if [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ]; then
+      if [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ] && "$DIR/openpilot/astralpilot/updates/guard.sh" check "${STAGING_ROOT}/finalized"; then
         if [ ! -d /data/safe_staging/old_openpilot ]; then
           echo "Valid overlay update found, installing"
           LAUNCHER_LOCATION="${BASH_SOURCE[0]}"
@@ -61,7 +63,6 @@ function launch {
           # releases before the openpilot/ move can't swap AGNOS on newer AGNOS, use ours
           [ ! -L system/hardware/tici/agnos.json ] && /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py --verify system/hardware/tici/agnos.json && sudo reboot
 
-          /data/safe_staging/old_openpilot/openpilot/astralpilot/updates/guard.sh keep
           watch_update  # already here, in case the new version's launch script is no good
 
           echo "Restarting launch script ${LAUNCHER_LOCATION}"

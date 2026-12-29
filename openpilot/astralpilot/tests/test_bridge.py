@@ -77,6 +77,8 @@ class SmallBridge(http.server.ThreadingHTTPServer):
     self.asked: list[dict] = []  # what somebody wants done; taken from the front
     self.withdrawn = self.too_late = False  # when it is taken, when it is answered
     self.take_takes = 0.0  # s
+    self.holds = 0.1  # s that somebody waits for nothing
+    self.network = 0  # another one: the device has changed its network, and what waited before never hears anything
     self.quiet_too_long = False  # hang up after a state, as after 90 s without another
     self.results: list[dict] = []
     self.live: list[dict] = []
@@ -153,7 +155,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
       return self.answer(200, {"go_on": len(b.pictures) != b.go_on})
     if self.path == "/link/v1/requests":
       self.waits = True
-      time.sleep(0 if b.asked else 0.1)
+      end, network = time.monotonic() + b.holds, b.network
+      while (not b.asked or b.network != network) and time.monotonic() < end:  # nothing gets through any more once that has changed
+        time.sleep(0.01)
       return self.answer(200, {"id": "req_1"}) if b.asked else self.answer(204)
     if self.path == "/link/v1/requests/req_1/take":
       request = b.asked.pop(0)

@@ -1,10 +1,14 @@
 """Astralpilot's own processes, added to openpilot's in system/manager/process_config.py."""
+import contextlib
+import os
 from collections.abc import Iterable
 
 from opendbc.car.structs import car
 from openpilot.common.hardware import PC
 from openpilot.common.params import Params
 from openpilot.system.manager.process import DaemonProcess, ManagerProcess
+
+CAMERAD_CORE = 6  # as in system/camerad/main.cc
 
 
 def tailscale(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -21,14 +25,24 @@ def maps(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def look_around(started: bool, params: Params, CP: car.CarParams) -> bool:
   """The road cameras while the car is parked, because somebody looks at them over the bridge (bridge/look.py)"""
-  return params.get_bool("LookAround")
+  return params.get_bool("LookAround") and params.get("BridgeLink") is not None
 
 
 def add_reasons(procs: Iterable[ManagerProcess]) -> None:
   """For openpilot's own processes to run"""
   camerad = next(p for p in procs if p.name == "camerad")
   openpilots_own = camerad.should_run
-  camerad.should_run = lambda *args: openpilots_own(*args) or look_around(*args)
+  driving = False
+
+  def should_run(started: bool, params: Params, CP: car.CarParams) -> bool:
+    nonlocal driving
+    if started and not driving and not PC and camerad.proc is not None and camerad.proc.is_alive() and camerad.proc.pid:
+      # It ran before the car was started. Its core is asleep then, so it couldn't choose it, and it doesn't try again
+      with contextlib.suppress(OSError):
+        os.sched_setaffinity(camerad.proc.pid, {CAMERAD_CORE})
+    driving = started
+    return openpilots_own(started, params, CP) or look_around(started, params, CP)
+  camerad.should_run = should_run
 
 
 procs = [

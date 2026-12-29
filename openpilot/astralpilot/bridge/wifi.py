@@ -10,20 +10,23 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.wifi_manager import SecurityType, WifiManager
 
 LOOK = 6.0  # s for a first list of networks
-IDLE = 90.0  # s without a question until it lets go of the system's network service
+IDLE = 90.0  # s without a question until it stops looking
 JOIN = 25.0  # s to be connected
 REACH = 45.0  # s after that to reach the bridge
 TICK = 0.25  # s
 
 
 class Wifi:
-  def __init__(self, reach: Callable[[], bool], clock: Callable[[], float] = time.monotonic):
-    self.reach, self.clock = reach, clock  # reach: whether the bridge can be reached now, over a new connection
-    self.manager: WifiManager | None = None
+  def __init__(self, reach: Callable[[], bool], moved: Callable[[], None], clock: Callable[[], float] = time.monotonic):
+    """reach: whether the bridge can be reached now, over a new connection. moved: is told that the old ones are dead"""
+    self.reach, self.moved, self.clock = reach, moved, clock
+    self.manager: WifiManager | None = None  # stays once it is there: making a new one takes seconds, and until then it knows no saved networks
+    self.active = False
     self.asked = 0.0
     self.networks: list[dict] = []
     self.joining: str | None = None
     self.problem: str | None = None
+    self.refused: set[str] = set()  # their password was wrong
     self.stopped = threading.Event()
 
   def describe(self) -> dict:
@@ -35,14 +38,17 @@ class Wifi:
     self.asked = self.clock()
     if self.manager is None:
       self.manager = WifiManager()
+      self.manager.add_callbacks(need_auth=self.refused.add)
+    if not self.active:
+      self.active = True
       self.manager.set_active(True)
     return self.manager
 
-  def rest(self) -> None:
+  def rest(self, driving: bool = False) -> None:
     """Called once a second"""
-    if self.manager is not None and self.joining is None and self.clock() - self.asked > IDLE:
-      manager, self.manager, self.networks = self.manager, None, []
-      manager.stop()
+    if self.active and self.joining is None and (driving or self.clock() - self.asked > IDLE) and self.manager is not None:
+      self.active, self.networks = False, []
+      self.manager.set_active(False)
 
   def stop(self) -> None:
     self.stopped.set()
@@ -58,9 +64,12 @@ class Wifi:
 
   def look(self) -> str | None:
     manager = self.use()
-    end = time.monotonic() + LOOK
-    while not manager.networks and time.monotonic() < end:
+    start = asked_again = time.monotonic()
+    while not manager.networks and time.monotonic() - start < LOOK:
       time.sleep(TICK)
+      if time.monotonic() - asked_again > 1:  # at first it doesn't know its own hardware yet. The system may have a list already
+        asked_again = time.monotonic()
+        manager.set_active(True)
     self.list_networks(manager)
     return None if self.networks else "No Wi-Fi networks found"
 
@@ -78,6 +87,7 @@ class Wifi:
       return "This network needs a password"
     if password and not 8 <= len(password) <= 63:
       return "A Wi-Fi password has 8 to 63 characters"
+    self.use()  # so it doesn't rest before it has begun
     return None
 
   def forget(self, values: dict) -> str | None:
@@ -100,36 +110,57 @@ class Wifi:
     threading.Thread(target=self._join, args=(values["name"], values.get("password")), daemon=True).start()
 
   def _join(self, name: str, password: str | None) -> None:
+    manager = self.use()
+    before = manager.wifi_state.ssid if manager.wifi_state.ssid != name else None
+    is_new = not manager.is_connection_saved(name)
     try:
-      manager = self.use()
-      before, was_saved = manager.connected_ssid, manager.is_connection_saved(name)
-      refused: list[str] = []
-      manager.add_callbacks(need_auth=refused.append)
-      if password or not was_saved:
-        manager.connect_to_network(name, password or "")
-      else:
-        manager.activate_connection(name)
-      if not self.wait(lambda: manager.connected_ssid == name, JOIN, lambda: name in refused):
-        problem = f"The password for {name} is wrong" if name in refused else f"{name} couldn't be joined"
-      elif not self.wait(self.reach, REACH):
-        problem = f"The bridge can't be reached through {name}"
-      else:
-        problem = None
+      try:
+        problem = self.try_to_join(manager, name, password, is_new)
+      except Exception:
+        cloudlog.exception("bridge: joining a Wi-Fi network")
+        problem = f"{name} couldn't be joined"
       if problem is not None:
-        if password or not was_saved:  # what was saved is gone by now, too
-          manager.forget_connection(name, block=True)
-        if before is not None:
-          manager.activate_connection(before, block=True)
-          self.wait(lambda: manager.connected_ssid == before, JOIN)
         cloudlog.warning("bridge: a Wi-Fi network couldn't be used")
+        self.go_back(manager, name, before, is_new)
       self.problem = problem
       self.list_networks(manager)
     except Exception:
-      cloudlog.exception("bridge: joining a Wi-Fi network")
+      cloudlog.exception("bridge: going back to the Wi-Fi network from before")
       self.problem = f"{name} couldn't be joined"
     finally:
       self.asked = self.clock()
       self.joining = None
+
+  def try_to_join(self, manager: WifiManager, name: str, password: str | None, is_new: bool) -> str | None:
+    """Returns why it can't be used"""
+    def connected() -> bool:
+      return manager.connected_ssid == name
+
+    def refused() -> bool:
+      return name in self.refused
+
+    self.refused.discard(name)
+    if not is_new:  # with the password it knows. Only if that is wrong with the new one, which takes the place of the saved one
+      manager.activate_connection(name)
+    if is_new or (not self.wait(connected, JOIN, refused) and refused() and password):
+      self.refused.discard(name)
+      manager.connect_to_network(name, password or "")
+      self.wait(connected, JOIN, refused)
+    if not connected():
+      return f"The password for {name} is wrong" if refused() else f"{name} couldn't be joined"
+    self.moved()
+    return None if self.wait(self.reach, REACH) else f"The bridge can't be reached through {name}"
+
+  def go_back(self, manager: WifiManager, name: str, before: str | None, is_new: bool) -> None:
+    """To how it was. What was saved stays saved"""
+    if is_new:
+      manager.forget_connection(name, block=True)
+    elif manager.wifi_state.ssid == name:  # it is connected, or still trying
+      manager._deactivate_connection(name)
+    if before is not None:
+      manager.activate_connection(before, block=True)
+      self.wait(lambda: manager.connected_ssid == before, JOIN)
+    self.moved()
 
   def wait(self, done: Callable[[], bool], longest: float, failed: Callable[[], bool] = lambda: False) -> bool:
     end = self.clock() + longest

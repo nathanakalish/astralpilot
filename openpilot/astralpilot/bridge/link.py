@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from functools import partial
 from pathlib import Path
 
+from openpilot.astralpilot.bridge import look
 from openpilot.astralpilot.bridge.client import Bridge, Full, NotPaired, Pairing, Unreachable, parse_code
 from openpilot.astralpilot.bridge.requests import Requests
 from openpilot.astralpilot.metering import Metering
@@ -226,4 +227,7 @@ class Link:
 
 
 def main() -> None:
-  Link(Params(), Path(Paths.log_root())).run()
+  params = Params()
+  look.finish(params)
+  Link(params, Path(Paths.log_root())).run()
+  look.finish(params)
