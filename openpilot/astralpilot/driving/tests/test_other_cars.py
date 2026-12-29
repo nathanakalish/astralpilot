@@ -103,7 +103,7 @@ class TestHooks(OpenpilotTestCase):
                        ("selfdrive/car/card.py", "self.speedometer.read_params(self.params)"),
                        ("selfdrive/controls/controlsd.py", "self.LaC = driving.torque_control(self.CP, self.CI, DT_CTRL)"),
                        ("selfdrive/controls/controlsd.py", "CC.latActive = driving.is_steering(self.CP, self.sm) and"),
-                       ("selfdrive/controls/controlsd.py", "new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive)"),
+                       ("selfdrive/controls/controlsd.py", "new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive, self.curvature)"),
                        ("selfdrive/controls/controlsd.py", "'astralpilotState'], poll='selfdriveState')"),
                        ("selfdrive/modeld/modeld.py", "driving.desire_helper(CP)"), ("selfdrive/car/card.py", "driving.set_safety_param(self.CP, self.params)"),
                        ("selfdrive/controls/lib/longitudinal_planner.py", "plan_send.valid = self.is_valid(sm)"),

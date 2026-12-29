@@ -11,6 +11,10 @@ driver's hands off the wheel.
 And whatever the lane's width, even with the other line gone, the car is pushed off a line that comes closer to its middle than EDGE. On a wide on-ramp, which
 has no middle to aim for, its tires would ride the inside line.
 
+On top of that it calms the car at speed. The model answers to a picture, and the wheel takes its time: half a second goes by until something is done about a
+drift, and what has been asked for meanwhile is asked for again. So the car weaves, a little too far one way and then the other. But what the wheel does already
+is known at once, by its angle. DAMPING times that, less what the road's own bend takes, comes off the request.
+
 LaneCentering switches all of it. Without it the model alone picks the car's place in the lane, as comma has it.
 """
 import numpy as np
@@ -18,8 +22,9 @@ import numpy as np
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 
-K = 0.25  # m/s^2 per m
-LOOKAHEAD_T = 2.5  # s. Shorter takes the damping with it: with 1.5 the car swings half as much again on straights
+FAST_BP = [13.0, 18.0]  # m/s: over these the pull changes to the one for the highway, and the damping comes in
+K = [0.25, 0.35]  # m/s^2 per m
+LOOKAHEAD_T = [2.5, 2.0]  # s. In town less takes the damping of a drift with it, faster too much of it makes the car weave
 MAX_LAT_ACCEL = 0.35  # m/s^2
 MAX_LAT_JERK = 0.4  # m/s^3
 FILTER_RC = 0.3  # s
@@ -40,6 +45,11 @@ DRIFT_BIAS_RC = 1.0  # s
 MAX_DRIFT_BIAS = 0.4  # m/s
 MAX_OFFSET_STEP = 0.2  # m per frame: more is a different line, not a movement
 
+DAMPING = 0.4  # m/s^2 per m/s^2
+MAX_DAMPING = 0.3  # m/s^2
+BEND_RC = 0.5  # s: the bend read from the lines trembles
+STEADY_RC = 4.0  # s: what lasts longer is no weaving, but the bend seen wrong, or wind
+
 # Keeping off one line. The car is 1.8 m wide, so 0.9 m from its middle is a tire on the line
 EDGE = 1.2  # m, from the middle of the car
 EDGE_K = 0.3  # m/s^2 per m closer than that
@@ -51,13 +61,13 @@ EDGE_PROB_BP = [0.6, 0.8]  # that line's probability: none, all
 MAX_TOTAL_LAT_ACCEL = 0.5  # m/s^2, both together
 
 
-def get_line(line, v_ego: float) -> tuple[float, float]:
-  """How far right of the car the line is in m, and the car's drift to the right against it in m/s"""
+def get_line(line, v_ego: float) -> tuple[float, float, float]:
+  """How far right of the car the line is in m, the car's drift to the right against it in m/s, and the line's bend to the right in 1/m"""
   x, y = np.asarray(line.x, dtype=float), np.asarray(line.y, dtype=float)
   near = x <= max(FIT_T * v_ego, 15.0)
   # offset, heading and the lane's own bend: a parabola, so the bend is not taken for a drift
-  _, slope, offset = np.polyfit(x[near], y[near], 2)
-  return float(offset), float(-slope * v_ego)
+  bend, slope, offset = np.polyfit(x[near], y[near], 2)
+  return float(offset), float(-slope * v_ego), float(2 * bend)
 
 
 class Drift:
@@ -83,6 +93,7 @@ class LaneCenter:
   def reset(self) -> None:
     self.curvature = 0.0
     self.error = 0.0
+    self.k = K[0]
     self.strength = 0.0
     self.width: float | None = None
     self.edge_error = 0.0
@@ -90,29 +101,41 @@ class LaneCenter:
     self.wait = WAIT_T
     self.drift = Drift()
     self.line_drifts = (Drift(), Drift())
+    self.bend = 0.0  # m/s^2
+    self.steady = 0.0  # m/s^2
+    self.damping_strength = 0.0
+    self.damping = 0.0  # m/s^2
 
-  def follow(self, sm, steering: bool) -> float:
-    """What controlsd adds to the curvature the model asks for, 1/m. steering: openpilot does, in this step"""
+  def follow(self, sm, steering: bool, curvature: float) -> float:
+    """What controlsd adds to the curvature the model asks for, 1/m. steering: openpilot does, in this step. curvature: what the wheel does now"""
     if not steering:
       self.reset()
     elif sm.updated['modelV2']:
       CS, model = sm['carState'], sm['modelV2']
       self.update(model, CS.vEgo, sm['astralpilotState'].laneCentering and not CS.steeringPressed and not (CS.leftBlinker or CS.rightBlinker) and
-                  model.meta.laneChangeState == log.LaneChangeState.off)
+                  model.meta.laneChangeState == log.LaneChangeState.off, curvature)
     return self.curvature
 
   def get_edge_error(self, lines, probs) -> float:
     """How far, in m, a line is inside EDGE, EDGE_LOOKAHEAD_T from now. Positive: move right, off the left line."""
     error = 0.0
-    for (offset, drift), prob, tracker, side in zip(lines, probs, self.line_drifts, (-1.0, 1.0), strict=True):
+    for (offset, drift, _), prob, tracker, side in zip(lines, probs, self.line_drifts, (-1.0, 1.0), strict=True):
       distance = side * (offset - EDGE_LOOKAHEAD_T * tracker.update(offset, drift, self.dt))
       if side * offset > EDGE_MIN:
         error -= side * max(EDGE - distance, 0.0) * float(np.interp(prob, EDGE_PROB_BP, [0.0, 1.0]))
     return error
 
-  def update(self, model, v_ego: float, allowed: bool) -> float:
+  def get_damping(self, bend: float, turning: float) -> float:
+    """Against what the wheel does beyond the bend, all in m/s^2. What stays the same for some time isn't meant"""
+    if self.damping_strength < 0.02:  # it wasn't in use: from here on
+      self.bend, self.steady = bend, turning - bend
+    self.bend += (bend - self.bend) * self.dt / (BEND_RC + self.dt)
+    self.steady += (turning - self.bend - self.steady) * self.dt / (STEADY_RC + self.dt)
+    return float(np.clip(-DAMPING * (turning - self.bend - self.steady), -MAX_DAMPING, MAX_DAMPING))
+
+  def update(self, model, v_ego: float, allowed: bool, curvature: float) -> float:
     """Once per model frame"""
-    want, error, edge = 0.0, 0.0, 0.0
+    want, error, edge, damp = 0.0, 0.0, 0.0, 0.0
     self.wait = max(self.wait - self.dt, 0.0) if allowed else WAIT_T
     allowed = allowed and self.wait <= 0.0
 
@@ -122,20 +145,23 @@ class LaneCenter:
       probs = (model.laneLineProbs[1], model.laneLineProbs[2])
       lines = (get_line(left, v_ego), get_line(right, v_ego))
       width = float(right.y[0] - left.y[0])
-      seen = bool(np.isfinite([*lines[0], *lines[1], *probs, width]).all())
+      seen = bool(np.isfinite([*lines[0], *lines[1], *probs, width, curvature]).all())
 
     if seen:
       speed_weight = float(np.interp(v_ego, SPEED_BP, [0.0, 1.0]))
+      self.k = float(np.interp(v_ego, FAST_BP, K))
       offset, drift = (lines[0][0] + lines[1][0]) / 2, (lines[0][1] + lines[1][1]) / 2
       self.width = width if self.width is None else self.width + (width - self.width) * self.dt / (WIDTH_RC + self.dt)
       drift = self.drift.update(offset, drift, self.dt)
       edge_error = self.get_edge_error(lines, probs)  # every frame, for its drift
+      damping = self.get_damping((lines[0][2] + lines[1][2]) / 2 * v_ego**2, curvature * v_ego**2)
       if allowed:
         edge = edge_error * speed_weight
         if WIDTH[0] < width < WIDTH[1]:
-          error = offset - LOOKAHEAD_T * drift
-          want = (np.interp(min(probs), PROB_BP, [0.0, 1.0]) * speed_weight *
-                  np.interp(abs(width - self.width), WIDTH_CHANGE_BP, [1.0, 0.0]))
+          error = offset - float(np.interp(v_ego, FAST_BP, LOOKAHEAD_T)) * drift
+          clear = np.interp(min(probs), PROB_BP, [0.0, 1.0]) * np.interp(abs(width - self.width), WIDTH_CHANGE_BP, [1.0, 0.0])
+          want, damp = clear * speed_weight, clear * np.interp(v_ego, FAST_BP, [0.0, 1.0])
+          self.damping = damping
     else:
       self.width = None
       self.drift.last_offset = None
@@ -144,10 +170,11 @@ class LaneCenter:
     if want > 0.0:
       self.error += (error - self.error) * self.dt / (FILTER_RC + self.dt)
     self.strength += (float(want) - self.strength) * self.dt / (ENABLE_RC + self.dt)
+    self.damping_strength += (float(damp) - self.damping_strength) * self.dt / (ENABLE_RC + self.dt)
     self.edge_error += (edge - self.edge_error) * self.dt / (FILTER_RC + self.dt)
-    target = float(np.clip(K * self.error, -MAX_LAT_ACCEL, MAX_LAT_ACCEL)) * self.strength
+    target = float(np.clip(self.k * self.error, -MAX_LAT_ACCEL, MAX_LAT_ACCEL)) * self.strength
     target += float(np.clip(EDGE_K * self.edge_error, -EDGE_MAX_LAT_ACCEL, EDGE_MAX_LAT_ACCEL))
     target = float(np.clip(target, -MAX_TOTAL_LAT_ACCEL, MAX_TOTAL_LAT_ACCEL))
     self.lat_accel = float(np.clip(target, self.lat_accel - MAX_LAT_JERK * self.dt, self.lat_accel + MAX_LAT_JERK * self.dt))
-    self.curvature = self.lat_accel / max(5.0, v_ego)**2
+    self.curvature = (self.lat_accel + self.damping * self.damping_strength) / max(5.0, v_ego)**2
     return self.curvature

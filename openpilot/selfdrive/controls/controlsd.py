@@ -126,7 +126,7 @@ class Controls:
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
       if self.lane_center is not None:
-        new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive)
+        new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive, self.curvature)
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
 
