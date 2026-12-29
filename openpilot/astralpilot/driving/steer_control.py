@@ -36,7 +36,7 @@ FRICTION_MORE = 0.04
 MAX_TURN = 2.6  # m/s^2, as far as the two were measured
 # m/s^2 to ask for per m/s^2 of error. The slower, the more the wheel has to turn for it
 GAIN_SPEEDS = [15.0, 30.0]
-GAIN = [0.58, 0.39]
+GAIN = [0.45, 0.26]
 INTEGRAL_GAIN = [0.3, 0.6]  # 1/s, in town and above. In a long bend more would push the wheel through its friction, again and again
 MAX_INTEGRAL = 0.8  # m/s^2
 MAX_INTEGRAL_ERROR = 0.3  # m/s^2. A wheel that is far off, as after the driver has turned it, says nothing about what holds it
@@ -67,8 +67,10 @@ CHANGE_T = 0.7  # s over which the change of the turn is measured, up to the lat
 CHANGE_GAIN = 1.0  # s: a change of 0.1 m/s^3 overcomes the friction like an error of 0.1 m/s^2
 FULL_FRICTION = 0.25  # m/s^2 of the two together for all of it. Less is a share, or it would flip with every ripple
 
-# The car stays this far short of the turn for this long: that is all it can do, also with torque left. Then selfdrived may tell the driver
+# The car stays this far short of the turn for this long: that is all it can do, also with torque left. Then selfdrived may tell the driver.
+# Compared with what was asked for a while ago: in a quick turn the wheel is behind at first, and then gets there
 SHORT_ACCEL = 0.4  # m/s^2
+SHORT_AFTER = 0.4  # s
 SHORT_T = 0.4  # s
 MIN_SHORT_SPEED = 10.0  # m/s, as comma has it for the full torque
 
@@ -168,7 +170,8 @@ class SteerControl(LatControl):
     elif not (steer_limited_by_safety or CS.steeringPressed or (abs(torque) > self.steer_max and torque * behind > 0)):
       error = min(max(behind, -MAX_INTEGRAL_ERROR), MAX_INTEGRAL_ERROR)
       self.integral = float(np.clip(self.integral + float(np.interp(v, SLOW_SPEEDS, INTEGRAL_GAIN)) * error * self.dt, -MAX_INTEGRAL, MAX_INTEGRAL))
-    short = behind * setpoint > 0 and abs(behind) > SHORT_ACCEL and v > MIN_SHORT_SPEED and not CS.steeringPressed
+    asked = self.request(SHORT_AFTER) * v2
+    short = (asked - turning) * asked > 0 and abs(asked - turning) > SHORT_ACCEL and v > MIN_SHORT_SPEED and not CS.steeringPressed
     self.short_t = self.short_t + self.dt if short else 0.0
 
     torque = float(np.clip(torque, -self.steer_max, self.steer_max))

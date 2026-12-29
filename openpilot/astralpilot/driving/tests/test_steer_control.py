@@ -328,7 +328,38 @@ class TestSteerControl(OpenpilotTestCase):
     for v in (16.0, 20.0, 27.0, 32.0):
       out = drive(self.control(), Wheel(v), ramps, 30)
       late = min(np.arange(0.0, 0.8, 0.01), key=lambda after, out=out: off(out[500:], lambda t: ramps(t + 5.0), after))
-      assert late <= sc.FOLLOW_T + 0.05, (v, late)
+      assert 0.15 < late < 0.27, (v, late)
+
+  def test_one_turn_after_the_other(self):
+    """As on a winding road: the wheel runs through, and doesn't go in steps"""
+    for v in (15.0, 16.0, 18.0, 20.0, 25.0):
+      out = drive(self.control(), Wheel(v, friction=0.143, hold=1.25), lambda t: 0.9 * math.sin(2 * math.pi * 0.2 * t), 20)
+      assert uneven(out[500:, 1]) < 2.2, v
+
+  def test_pushed_aside_at_speed(self):
+    """The wheel comes to rest again, also one with little friction that is held by less and answers late"""
+    for v in (20.0, 27.0, 31.0, 35.0):
+      for friction, holds, late in ((0.13, 1.0, 0.09), (0.09, 1.0, 0.14), (0.09, 0.75, 0.14), (0.09, 0.75, 0.19)):
+        control, wheel = self.control(), Wheel(v, friction, holds)
+        wheel.torques = deque([0.0] * round(late / DT_CTRL), maxlen=round(late / DT_CTRL))
+        drive(control, wheel, lambda t: 0.0, 1)
+        wheel.angle += 60.0 / v
+        angle = drive(control, wheel, lambda t: 0.0, 10)[:, 1]
+        assert np.ptp(angle[-300:]) < 0.5, (v, friction, holds, late, np.ptp(angle[-300:]))
+
+  def test_between_town_and_highway(self):
+    """The two ways to steer take over from each other over some speeds, and so do the times after which they are to be there"""
+    asked, turns = [], []
+    for v in (11.0, 12.75, 13.5, 14.25, 16.0):
+      control, wheel = self.control(), Wheel(v)
+      for k in range(300):
+        CS = NS(vEgo=v, steeringAngleDeg=wheel.angle, steeringRateDeg=wheel.rate, steeringPressed=False)
+        torque, _, state = control.update(True, CS, wheel.VM, NS(roll=0.0, angleOffsetDeg=0.0), False, 0.3 * k * DT_CTRL / v**2, False, DELAY)
+        wheel.step(torque)
+      asked.append((0.3 * 2.99 - state.desiredLateralAccel) / 0.3)
+      turns.append(wheel.turning(wheel.angle))
+    np.testing.assert_allclose(asked, [0.385, 0.33875, 0.2925, 0.24625, 0.2], atol=1e-3)
+    assert np.ptp(turns) < 0.1, turns
 
   def test_request(self):
     control = self.control()
@@ -343,9 +374,12 @@ class TestSteerControl(OpenpilotTestCase):
       wheel = Wheel(v)
       wheel.stuck, wheel.holds = hold > 9, min(hold, 9.0)
       return drive(self.control(), wheel, lambda t: turn * min(t / 2, 1.0), 4, **kw)[:, 3].sum() * DT_CTRL
-    assert said(99, 1.5) > 2.0 and said(99, -1.5) > 2.0, "stuck, though there is torque left"
+    assert said(99, 1.5) > 2.5 and said(99, -1.5) > 2.5, "stuck, though there is torque left"
     assert said(1.0, 1.5) == said(1.2, 1.5) == said(1.0, -2.0) == 0.0
     assert said(99, 1.5, pressed=True) == said(99, 1.5, v=8.0) == 0.0
+    for v in (13.5, 16.0, 20.0, 30.0):  # quickly into a turn, with a wheel that takes more torque: it is late, but gets there
+      out = drive(self.control(), Wheel(v, friction=0.143, hold=1.25), lambda t: min(max(3.0 * (t - 1), 0.0), 2.0), 6)
+      assert out[:, 3].sum() == 0 and out[-1, 0] > 1.8, v
     control, wheel = self.control(), Wheel(20.0)
     drive(control, wheel, lambda t: 1.5, 4)
     wheel.stuck = True
