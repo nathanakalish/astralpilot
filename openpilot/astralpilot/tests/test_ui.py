@@ -411,7 +411,7 @@ class TestScreens(OpenpilotTestCase):
     self.enterContext(mock.patch.object(hud._street_name, "fit", lambda width: names.append(now[0]) or ("", 32)))
     with mock.patch.object(rl, "get_time", lambda: now[0]):
       tell("astralpilotMap", speedLimit=35 * 0.44704, roadName="Main Street")
-      tell("carState", vCruiseCluster=50.0)
+      tell("carState", vCruiseCluster=50.0, vEgo=20.0)
       tell("selfdriveState", enabled=True, personality="standard")
       assert sign_after(6) > 0.95 and hud._speed_limit_sign.limit == 35
       assert now[0] - names[-1] < 0.1 and min(names) > 102.0, "both, but the name only once the set speed is gone"
@@ -421,10 +421,10 @@ class TestScreens(OpenpilotTestCase):
       assert sign_after(2) > 0.9
       tell("selfdriveState", enabled=True, personality="relaxed")
       assert sign_after(1.5) < 0.1, "the personality's name reaches under it"
-      tell("carState", vCruiseCluster=255.0)
+      tell("carState", vCruiseCluster=255.0, vEgo=20.0)
       tell("selfdriveState", enabled=False, personality="relaxed")
       assert sign_after(2.5) > 0.95, "cruise went off while the name was there"
-      tell("carState", vCruiseCluster=50.0)
+      tell("carState", vCruiseCluster=50.0, vEgo=20.0)
       tell("selfdriveState", enabled=True, personality="relaxed")
       assert sign_after(3) > 0.95
       tell("selfdriveState", enabled=True, personality="aggressive")

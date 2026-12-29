@@ -13,7 +13,10 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 SHOW_T = speed_limit.SHOW_T  # s: both often change together
-SETTLE_T = 1.0  # s a new name has to last
+# A new name has to last this long, and the car has to have driven this far on it: in an intersection it is for a moment on the street it crosses, longer the
+# slower it goes, and in a roundabout on whatever that is called
+SETTLE_T = 2.5  # s
+SETTLED = 45.0  # m
 FORGET_T = 60.0  # s without a name after which the same one counts as new
 
 MARGIN_LEFT, MARGIN_TOP = 17, 12
@@ -42,6 +45,18 @@ def shorten(name: str) -> str:
   return " ".join([*([WAYS[before]] if before else []), *words, *([WAYS[after]] if after else [])])
 
 
+def same_street(a: str, b: str) -> bool:
+  """Whoever draws the map leaves out the direction of some pieces: Highway 80 NE, Highway 80"""
+  def bare(name: str) -> str:
+    words = name.split()
+    if len(words) > 2 and words[-1] in WAYS.values():
+      words.pop()
+    elif len(words) > 2 and words[0] in WAYS.values():
+      words.pop(0)
+    return " ".join(words)
+  return a == b or a == bare(b) or bare(a) == b
+
+
 def readable(name: str) -> str:
   """In letters the screen has: it would show a question mark for each of the others. Kūhiō Highway -> Kuhio Highway"""
   name = re.sub("[ʻʼ‘’]", "'", name)
@@ -61,7 +76,8 @@ class StreetName:
     self.name = ""  # as shown
     self._shown_since = -SHOW_T
     self._candidate = ""
-    self._candidate_since = 0.0
+    self._candidate_since = self._candidate_at = 0.0
+    self._driven = 0.0  # m on it
     self._known_at = 0.0
     self._last: float | None = None
 
@@ -75,14 +91,16 @@ class StreetName:
     """Whether it should be there"""
     if not can_draw and self._last is not None and now - self._shown_since < SHOW_T:
       self._shown_since += now - self._last  # the time something hides it doesn't count
-    self._last = now
+    dt, self._last = min(now - self._last, 1.0) if self._last is not None else 0.0, now
     name = self._read()
-    if name != self._candidate:
-      self._candidate, self._candidate_since = name, now
+    if (name and not same_street(name, self._candidate)) or now - self._candidate_at > speed_limit.GONE_T:  # shorter pieces without one don't count
+      self._candidate, self._candidate_since, self._driven = name, now, 0.0
+    self._driven += ui_state.sm['carState'].vEgo * dt
     if name:
-      if name == self.name:
+      self._candidate_at = now
+      if self.name and same_street(name, self.name):
         self._known_at = now
-      elif now - self._candidate_since >= SETTLE_T:
+      elif now - self._candidate_since >= SETTLE_T and self._driven >= SETTLED:
         self.name, self._shown_since, self._known_at = name, now, now
     elif now - self._known_at > FORGET_T:
       self.name = ""
