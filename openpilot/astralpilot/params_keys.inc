@@ -10,6 +10,7 @@
     {"MapState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"MapsOverCellular", {PERSISTENT, BOOL}},
     {"MatchSpeedometer", {PERSISTENT, BOOL, "0"}},
+    {"Offroad_UpdateUndone", {CLEAR_ON_MANAGER_START, JSON}},
     {"PathColors", {PERSISTENT, BOOL, "1"}},
     {"RoadViewColor", {PERSISTENT, BOOL, "1"}},
     {"ScreenTheme", {PERSISTENT, INT, "1"}},  // 0: standard, 1: Pleiades
@@ -21,3 +22,4 @@
     {"TailscalePid", {PERSISTENT, INT}},
     {"TailscaleSignOut", {CLEAR_ON_MANAGER_START, BOOL}},
     {"TailscaleState", {PERSISTENT | DONT_LOG, JSON}},
+    {"UndoneUpdate", {PERSISTENT, JSON}},

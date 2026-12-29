@@ -12,6 +12,7 @@ import threading
 from collections import defaultdict
 from pathlib import Path
 
+from openpilot.astralpilot import updates
 from openpilot.astralpilot.version import read_version
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
@@ -418,6 +419,7 @@ def main() -> None:
   # own process group, so manager also stops git gc's children
   os.setpgrp()
   params = Params()
+  updates.tell(params)
 
   if params.get_bool("DisableUpdates"):
     cloudlog.warning("updates are disabled by the DisableUpdates param")
@@ -480,6 +482,8 @@ def main() -> None:
           cloudlog.info("skipping fetch, connection metered")
         elif wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
+        elif updates.is_undone(params, updater.branches[updater.target_branch]) and not user_requested_fetch:
+          cloudlog.info("skipping fetch, this update was undone")
         else:
           updater.fetch_update()
           write_time_to_param(params, "UpdaterLastFetchTime")

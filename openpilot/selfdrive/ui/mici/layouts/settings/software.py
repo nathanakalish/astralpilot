@@ -4,6 +4,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from collections.abc import Callable
 
+from openpilot.astralpilot.ui.updates import GoBackButton
 from openpilot.astralpilot.version import VERSION
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
@@ -264,5 +265,6 @@ class SoftwareLayoutMici(NavScroller):
       check_update_btn,
       InstallUpdateButton(),
       TargetBranchButton(check_update_btn),
+      GoBackButton(),
       uninstall_openpilot_btn,
     ])

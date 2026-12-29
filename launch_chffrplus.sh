@@ -25,7 +25,14 @@ function agnos_init {
   fi
 }
 
+# Astralpilot goes back to the version before by itself when an update doesn't get going. See openpilot/astralpilot/updates/guard.sh
+function watch_update {
+  [ -x /data/updates/guard.sh ] && setsid /data/updates/guard.sh watch > /dev/null 2>&1 < /dev/null &
+}
+
 function launch {
+  watch_update
+
   # Remove orphaned git lock if it exists on boot
   [ -f "$DIR/.git/index.lock" ] && rm -f "$DIR/.git/index.lock"
 
@@ -53,6 +60,9 @@ function launch {
           cd "$DIR"
           # releases before the openpilot/ move can't swap AGNOS on newer AGNOS, use ours
           [ ! -L system/hardware/tici/agnos.json ] && /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py --verify system/hardware/tici/agnos.json && sudo reboot
+
+          /data/safe_staging/old_openpilot/openpilot/astralpilot/updates/guard.sh keep
+          watch_update  # already here, in case the new version's launch script is no good
 
           echo "Restarting launch script ${LAUNCHER_LOCATION}"
           unset AGNOS_VERSION

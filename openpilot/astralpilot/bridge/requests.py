@@ -40,11 +40,22 @@ def do(device: Device, what: str, values: dict) -> str | None:
   match what:
     case "change_settings":
       return settings.change(device, values)
-    case "choose_branch" | "check" | "download" | "install":
+    case "choose_branch" | "check" | "download" | "install" | "go_back":
       return software.follow(device, what, values)
     case "change_maps":
       return choice.change(device.params, values)
   return "This version of Astralpilot can't do that"
+
+
+def do_at_last(device: Device, what: str) -> None:
+  """What restarts the device, only once the answer is there"""
+  match what:
+    case "install":
+      time.sleep(1)
+      software.restart(device)
+    case "go_back":
+      time.sleep(1)
+      software.go_back(device)
 
 
 class Requests:
@@ -106,6 +117,5 @@ class Requests:
       cloudlog.warning(f"bridge: {e}")
     self.told = None  # the other thread may be sending an older state right now, so it looks again
     in_time = self.waiter.answer(name, refused)
-    if what == "install" and refused is None and in_time and self.wanted():
-      time.sleep(1)
-      software.restart(device)
+    if refused is None and in_time and self.wanted():
+      do_at_last(device, what)
