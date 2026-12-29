@@ -49,6 +49,7 @@ DAMPING = 0.4  # m/s^2 per m/s^2
 MAX_DAMPING = 0.3  # m/s^2
 BEND_RC = 0.5  # s: the bend read from the lines trembles
 STEADY_RC = 4.0  # s: what lasts longer is no weaving, but the bend seen wrong, or wind
+SHARP_BP = [2.0, 3.0]  # m/s^2: in a sharp bend it would let the car run wide. All, none
 
 # Keeping off one line. The car is 1.8 m wide, so 0.9 m from its middle is a tire on the line
 EDGE = 1.2  # m, from the middle of the car
@@ -127,11 +128,12 @@ class LaneCenter:
 
   def get_damping(self, bend: float, turning: float) -> float:
     """Against what the wheel does beyond the bend, all in m/s^2. What stays the same for some time isn't meant"""
-    if self.damping_strength < 0.02:  # it wasn't in use: from here on
-      self.bend, self.steady = bend, turning - bend
+    if self.damping_strength < 0.02:  # it wasn't in use. What the wheel does now may still be the end of a lane change
+      self.bend, self.steady = bend, 0.0
     self.bend += (bend - self.bend) * self.dt / (BEND_RC + self.dt)
     self.steady += (turning - self.bend - self.steady) * self.dt / (STEADY_RC + self.dt)
-    return float(np.clip(-DAMPING * (turning - self.bend - self.steady), -MAX_DAMPING, MAX_DAMPING))
+    damping = np.clip(-DAMPING * (turning - self.bend - self.steady), -MAX_DAMPING, MAX_DAMPING)
+    return float(damping * np.interp(abs(self.bend), SHARP_BP, [1.0, 0.0]))
 
   def update(self, model, v_ego: float, allowed: bool, curvature: float) -> float:
     """Once per model frame"""

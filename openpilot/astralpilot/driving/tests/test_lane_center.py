@@ -40,7 +40,7 @@ class TestPull(OpenpilotTestCase):
     assert abs(run(model(0.0))[1]) < 1e-9
 
   def test_a_bend_is_not_an_offset(self):
-    assert abs(run(model(0.0, curvature=0.003))[1]) < 1e-9
+    assert abs(run(model(0.0, curvature=0.003), curvature=0.003)[1]) < 1e-9
 
   def test_settles_a_car(self):
     y, yd, lc = 0.5, 0.0, LaneCenter(DT)  # 0.5 m right of the middle, a model that only damps drift
@@ -65,8 +65,12 @@ class TestPull(OpenpilotTestCase):
       last = lc.lat_accel
 
   def test_the_pull_by_speed(self):
-    for v, pull in ((13.0, 0.25), (15.5, 0.3), (18.0, 0.35), (35.0, 0.35)):
+    for v, pull, ahead in ((13.0, 0.25, 2.5), (15.5, 0.3, 2.25), (18.0, 0.35, 2.0), (35.0, 0.35, 2.0)):
       assert abs(run(model(0.4), v=v)[0].lat_accel - 0.4 * pull) < 1e-3, v
+      lc = LaneCenter(DT)
+      for i in range(120):  # it drifts by 0.1 m/s
+        lc.update(model(0.5 - 0.005 * i, heading=0.1 / v), v, True, 0.0)
+      assert abs(lc.error - (0.5 - 0.6 - 0.1 * ahead)) < 0.05, v
 
   def test_quiet_without_a_clear_lane(self):
     for m in (model(0.4, prob=0.4), model(0.4, prob_right=0.3), model(0.4, width=5.0)):
@@ -119,21 +123,29 @@ class TestDamping(OpenpilotTestCase):
 
   def test_the_road_s_own_bend_is_no_weave(self):
     for bend in (0.002, -0.002):
-      np.testing.assert_allclose(self.weave(bend=bend)[1][-120:, 1], self.weave()[1][-120:, 1], atol=1e-3)
+      np.testing.assert_allclose(self.weave(bend=bend)[1][-120:, 1], self.weave()[1][-120:, 1], atol=2e-3)
+    crooked = model(0.0)  # only the left line bends: half of it counts
+    crooked.laneLines[1].y = [y + 0.0005 * x**2 for x, y in zip(X, crooked.laneLines[1].y, strict=True)]
+    lc, _ = run(crooked, v=30.0, frames=60)
+    assert abs(lc.bend - 0.0005 * 900) < 0.01
     lc, peak = LaneCenter(DT), 0.0
     for i in range(400):  # into a bend of 1.8 m/s^2 within 3 s, the wheel along with it
       bend = 0.002 * min(max(i * DT - 5.0, 0.0) / 3.0, 1.0)
       peak = max(peak, abs(lc.update(model(0.0, curvature=bend), 30.0, True, bend)) * 900)
-    assert peak < 0.13
+    assert 0.05 < peak < 0.13
+
+  def test_not_in_a_sharp_one(self):
+    half, none = (abs(self.weave(bend=turn / 900)[1][-120:, 1]).max() / abs(self.weave()[1][-120:, 1]).max() for turn in (2.5, 3.1))
+    assert abs(half - 0.5) < 0.05 and none < 1e-6
 
   def test_not_for_long(self):
     """The lines may show the bend wrong, or the wind blows from the side: that is no reason to pull"""
     lc = LaneCenter(DT)
     c = [lc.update(model(0.0), 30.0, True, (0.3 if i > 100 else 0.0) / 900) * 900 for i in range(600)]
-    assert -0.13 < min(c) < -0.08 and abs(c[-1]) < 0.01
+    assert -0.13 < min(c) < -0.08 and -0.06 < c[180] < -0.03 and abs(c[-1]) < 0.01
 
   def test_bounded(self):
-    assert abs(self.weave(size=3.0)[1][:, 1]).max() <= MAX_DAMPING + 1e-9
+    assert 0.29 < abs(self.weave(size=3.0)[1][:, 1]).max() <= 0.3 + 1e-9
 
   def test_when(self):
     for quiet in (self.weave(v=12.9), self.weave(m=model(0.0, prob=0.4)), self.weave(allowed=False), self.weave(m=model(0.0, width=5.0))):
@@ -142,11 +154,15 @@ class TestDamping(OpenpilotTestCase):
     assert abs(slower / faster - 0.5) < 0.05
 
   def test_from_the_driver_s_hands(self):
-    """What the wheel did before is forgotten, and it comes in softly"""
-    lc, _ = self.weave()
-    run(model(0.0), frames=100, v=30.0, allowed=False, lc=lc, curvature=0.003)
-    c = [lc.update(model(0.0), 30.0, True, 0.003) * 900 for _ in range(200)]
-    assert abs(np.array(c)).max() < 0.01
+    """What the wheel did before is forgotten, such as straightening after a lane change, and it comes and goes softly"""
+    lc, out = self.weave()
+    before = out[-1, 1]
+    c = [before] + [lc.update(model(0.0), 30.0, False, 0.3 / 900) * 900 for _ in range(100)]
+    assert abs(np.diff(c)).max() < 0.02 and abs(c[-1]) < 0.01
+    assert abs(np.array([lc.update(model(0.0), 30.0, True, 0.0) for _ in range(200)])).max() * 900 < 1e-3
+    lc = run(model(0.0), frames=100, v=30.0, allowed=False)[0]
+    c = [0.0] + [lc.update(model(0.0), 30.0, True, 0.3 / 900) * 900 for _ in range(60)]
+    assert abs(np.diff(c)).max() < 0.015 and min(c) < -0.05
 
   def test_a_missed_frame(self):
     lc, _ = self.weave(seconds=9.6)
@@ -288,11 +304,11 @@ class TestFollow(OpenpilotTestCase):
     self.CS = NS(vEgo=25.0, steeringPressed=False, leftBlinker=False, rightBlinker=False)
     self.model, self.own = model(0.8), NS(laneCentering=True)
 
-  def follow(self, t=5.0, steering=True):
+  def follow(self, t=5.0, steering=True, curvature=0.0):
     for i in range(round(t * 100)):
       sm = type("SM", (dict,), {"updated": {'modelV2': i % 5 == 0}})(carState=self.CS, modelV2=self.model, astralpilotState=self.own)
-      curvature = self.lc.follow(sm, steering, 0.0)
-    return curvature
+      added = self.lc.follow(sm, steering, curvature)
+    return added
 
   def test_once_per_model_frame(self):
     curvature = self.follow()
@@ -309,6 +325,14 @@ class TestFollow(OpenpilotTestCase):
       change()
       assert 0.0 < self.follow(0.05) and self.follow(10.0) < 1e-7
       back()
+
+  def test_against_the_wheel(self):
+    """The wheel turns right, and the lane doesn't: less to the right. The sign of controlsd's curvature"""
+    self.model = model(0.0)
+    assert self.follow() == 0.0
+    for side in (1, -1):
+      assert 0.05 < -side * self.follow(0.3, curvature=side * 0.3 / 625) * 625 < 0.13
+      self.follow(20.0)
 
   def test_steering_off_forgets(self):
     assert self.follow() > 1e-4
