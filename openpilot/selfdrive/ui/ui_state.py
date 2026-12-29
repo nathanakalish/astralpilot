@@ -81,6 +81,7 @@ class UIState:
         "rawAudioData",
         "astralpilotState",
         "astralpilotMap",
+        "astralpilotCruise",
       ]
     )
 

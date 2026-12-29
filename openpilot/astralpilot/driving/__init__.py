@@ -10,6 +10,7 @@ other car the answer is comma's own. tests/test_other_cars.py holds them to it. 
   lane_center.py   keeps the car in the middle of its lane
   turn_limit.py    tells the driver when a turn is too tight for the power steering
   dash_speed.py    cruise by the car's own speedometer
+  limit_cruise.py  a set speed that follows the speed limit
   steering.py      steering that stays on without cruise, and that can be switched off with it
 """
 from openpilot.common.params import Params
@@ -69,6 +70,14 @@ def speedometer(CP):
     return None
   from openpilot.astralpilot.driving.dash_speed import Speedometer
   return Speedometer()
+
+
+def limit_follower(CP, CI):
+  """None for other cars: their set speed is the car's or comma's"""
+  if not (is_ours(CP) and CP.openpilotLongitudinalControl):
+    return None
+  from openpilot.astralpilot.driving.limit_cruise import LimitCruise
+  return LimitCruise(CI.CS)
 
 
 def set_safety_param(CP, params: Params) -> None:

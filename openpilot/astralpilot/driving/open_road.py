@@ -61,17 +61,19 @@ def get_open_road_target(personality, model, lead, v_ego, a_model, curve_offset,
 
 
 class DriverGo:
-  """True for GO_T after the driver switched cruise on or raised the set speed, with the car well under it."""
+  """True for GO_T after the driver switched cruise on or raised the set speed, with the car well under it. Not after limit_cruise.py raised it: nobody asked
+  for more than the model wants then"""
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.t = GO_T
     self.enabled = True  # started with cruise on: nothing has been asked for
     self.v_cruise = float('inf')
 
-  def update(self, enabled, v_cruise, v_ego):
-    if enabled and (not self.enabled or v_cruise > self.v_cruise + GO_RAISED):
+  def update(self, enabled, v_cruise, v_ego, by_map=False):
+    change = 0.0 if by_map else v_cruise - self.v_cruise
+    if enabled and (not self.enabled or change > GO_RAISED):
       self.t = 0.0
-    elif not enabled or v_cruise < self.v_cruise - GO_RAISED:
+    elif not enabled or change < -GO_RAISED:
       self.t = GO_T
     else:
       self.t = min(self.t + self.dt, GO_T)

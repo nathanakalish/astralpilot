@@ -3,6 +3,7 @@ import signal
 import time
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest import mock
 
 import numpy as np
@@ -14,13 +15,15 @@ from openpilot.common.test import OpenpilotTestCase
 
 os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
-from openpilot.astralpilot import connection
+from openpilot.astralpilot import connection, driving
 from openpilot.astralpilot.bridge import settings as bridge_settings
+from openpilot.astralpilot.driving.limit_cruise import OFFSETS
 from openpilot.astralpilot.maps.choice import chosen_regions
 from openpilot.astralpilot.maps.files import CANADA, USA
 from openpilot.astralpilot.ui import bridge, maps, speed_limit, theme
 from openpilot.astralpilot.ui.about import AboutLayout, LicensePage, license_text
 from openpilot.astralpilot.ui.home import HomeLayout
+from openpilot.astralpilot.ui.limit_cruise import SIGNED, OffsetButton, set_speed_label
 from openpilot.astralpilot.ui.onroad import ModelRenderer
 from openpilot.astralpilot.ui.settings import AstralpilotLayout, SettingsLayout
 from openpilot.astralpilot.ui.state import State, state
@@ -68,6 +71,7 @@ class TestState(OpenpilotTestCase):
     for path, line in ((onroad + "hud_renderer.py", "draw_wheel_glow("), (onroad + "hud_renderer.py", "engaged_color(WHEEL_GREEN)"),
                        (onroad + "torque_bar.py", "torque_bar_colors("), (onroad + "confidence_ball.py", "ball_colors("),
                        (onroad + "hud_renderer.py", "self._speed_limit_sign.render(rect,"), (onroad + "hud_renderer.py", "self._street_name.render(rect,"),
+                       (onroad + "hud_renderer.py", "tr(set_speed_label())"),
                        (onroad + "cameraview.py", "state.road_view_color"), ("openpilot/selfdrive/ui/ui_state.py", "own_state.update("),
                        ("openpilot/system/ui/spinner.py", "star_texture("), ("openpilot/system/updated/updated.py", "read_version("),
                        ("openpilot/common/params_keys.h", "astralpilot/params_keys.inc"),
@@ -253,6 +257,7 @@ class TestScreens(OpenpilotTestCase):
       AstralpilotLayout()
       NetworkLayout()
     seen = {title: (text, tuple(getattr(w, "_options", ())), getattr(w, "param", getattr(w, "_param", ""))) for title, text, w in widgets}
+    seen[OffsetButton.TITLE] = OffsetButton.TEXT, tuple(SIGNED), "SpeedLimitOffset"  # not a switch
     for _, group in bridge_settings.GROUPS:
       for s in group:
         text, options, param = seen[s.title]
@@ -275,6 +280,52 @@ class TestScreens(OpenpilotTestCase):
       assert page._sign.value == name
     page._set_sign("always")
     assert state.speed_limit_sign == speed_limit.ALWAYS
+
+  def test_cruise_at_the_speed_limit(self):
+    page, params = DrivingLayoutMici(), ui_state.params
+    mode, offset, unit = page._limit_cruise.buttons
+    ui_state.CP = NS(carFingerprint=driving.FINGERPRINT, passive=False, pcmCruise=True)
+    ui_state.has_longitudinal_control = True
+    self.addCleanup(setattr, ui_state, "is_metric", False)
+
+    def shown() -> list[bool]:
+      return [b.is_visible for b in (mode, offset, unit)]
+    page._limit_cruise.refresh()
+    assert shown() == [True, False, False] and mode.value == "off" and offset.value == "0 mph"
+    mode._handle_mouse_release(MousePos(0, 0))
+    assert params.get("SpeedLimitCruise") == 1 and mode.value == "ask first" and shown() == [True] * 3
+    unit._handle_mouse_release(MousePos(0, 0))
+    assert params.get("SpeedLimitOffsetUnit") == 1 and offset.value == "0%"
+    picker = offset._picker
+    picker.show_event()
+    self.draw(picker)
+    for idx, text in ((4, "+5%"), (6, "+15%"), (0, "-15%"), (-3, "-15%")):
+      picker._offsets._lock(idx)
+      assert OFFSETS[params.get("SpeedLimitOffset")] == int(text[:-1]) and offset.value == text
+    self.draw(picker)
+    ui_state.is_metric = True
+    assert shown() == [False] * 3
+    ui_state.is_metric, ui_state.has_longitudinal_control = False, False
+    assert shown() == [False] * 3
+    ui_state.has_longitudinal_control, ui_state.CP = True, NS(carFingerprint="TOYOTA_RAV4_TSS2", passive=False, pcmCruise=True)
+    assert shown() == [False] * 3
+    for key in ("SpeedLimitCruise", "SpeedLimitOffset", "SpeedLimitOffsetUnit"):
+      params.put(key, 42, block=True)
+    page._limit_cruise.refresh()
+    assert mode.value == "off" and unit.value == "mph", "from another version"
+
+  def test_whose_set_speed_it_is(self):
+    sm = ui_state.sm
+    self.addCleanup(sm.data.__setitem__, 'astralpilotCruise', sm.data['astralpilotCruise'])
+    self.addCleanup(sm.recv_frame.__setitem__, 'astralpilotCruise', sm.recv_frame['astralpilotCruise'])
+    self.addCleanup(sm.alive.__setitem__, 'astralpilotCruise', sm.alive['astralpilotCruise'])
+    assert set_speed_label() == "MAX"
+    sm.recv_frame['astralpilotCruise'], sm.alive['astralpilotCruise'] = ui_state._started_frame + 1, True
+    for at_limit, number, percent, text in ((False, 5, False, "MAX"), (True, 0, False, "LIMIT"), (True, 5, False, "LIMIT +5"), (True, -10, True, "LIMIT -10%")):
+      sm.data['astralpilotCruise'] = NS(atLimit=at_limit, offset=number, offsetIsPercent=percent)
+      assert set_speed_label() == text
+    sm.alive['astralpilotCruise'] = False
+    assert set_speed_label() == "MAX"
 
   def test_the_connection_to_comma(self):
     settings, network = SettingsLayout(), NetworkLayout()

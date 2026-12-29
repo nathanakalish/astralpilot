@@ -177,6 +177,15 @@ class TestMatcher(OpenpilotTestCase):
     drive = Drive(square)
     assert set(drive.go([(0, 0), (3000, 0)], speed=25, off=2, noise=1.5)[3:]) == {60}, "driving past it"
 
+  def test_on_a_freeway(self):
+    for kind, freeway in (("motorway", True), ("trunk", True), ("primary", False), ("minor", False), ("link", False)):
+      drive = Drive(make(([(0, 0), (2000, 0)], (50, 50), KINDS.index(kind)), ([(2000, 0), (4000, 0)], (0, 0), MINOR)))
+      assert not drive.matcher.on_freeway
+      drive.go([(0, 0), (1000, 0)])
+      assert drive.matcher.on_freeway == freeway, kind
+      drive.go([(1000, 0), (3000, 0)])
+      assert not drive.matcher.on_freeway, "no limit, no road it is from"
+
   def test_against_a_one_way_road_is_another_road(self):
     square = make(([(0, 0), (2000, 0)], (60, 0), MOTORWAY | ONE_WAY), ([(2000, -14), (0, -14)], (55, 0), MOTORWAY | ONE_WAY))
     assert set(Drive(square).go([(2000, -7), (0, -7)], speed=28)[3:]) == {55}
@@ -673,11 +682,12 @@ class TestDaemon(OpenpilotTestCase):
     daemon = Daemon(self.params, files=NS(step=lambda place, *a: places.append(place) or False, describe=lambda regions: {"here": 0, "size": 0}))  # ty: ignore
     daemon.place = place(0, 0)
     daemon.download_step(True)
-    for key, value in (("SpeedLimitSign", 1), ("StreetName", True), ("MapRegions", ["iowa"])):
+    self.params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+    for key, value in (("SpeedLimitSign", 1), ("SpeedLimitCruise", 1), ("StreetName", True), ("MapRegions", ["iowa"])):
       self.params.put(key, value, block=True)
       daemon.download_step(True)
       self.params.remove(key)
-    assert places == [None, *[place(0, 0)] * 3]
+    assert places == [None, *[place(0, 0)] * 4]
 
   def test_the_last_region_goes_with_its_files(self):
     server = Server(("N40W102", "N42W102"))
@@ -717,7 +727,15 @@ class TestDaemon(OpenpilotTestCase):
     self.params.put("SpeedLimitSign", 1, block=True)
     assert wanted(self.params) and process.should_run(True, self.params, CP) and process.should_run(False, self.params, CP)
     self.params.put("SpeedLimitSign", 0, block=True)
-    for key, on, off in (("StreetName", True, False), ("MapList", True, False), ("MapRegions", ["washington"], [])):
+    self.params.put("SpeedLimitCruise", 2, block=True)
+    assert not wanted(self.params), "nothing without openpilot's gas and brakes"
+    self.params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+    self.params.put_bool("IsMetric", True, block=True)
+    assert not wanted(self.params), "nor in km/h"
+    self.params.put_bool("IsMetric", False, block=True)
+    self.params.put("SpeedLimitCruise", 0, block=True)
+    for key, on, off in (("StreetName", True, False), ("SpeedLimitCruise", 1, 0), ("SpeedLimitCruise", 2, 0), ("MapList", True, False),
+                         ("MapRegions", ["iowa"], [])):
       self.params.put(key, on, block=True)
       assert wanted(self.params) and process.should_run(False, self.params, CP), key
       self.params.put(key, off, block=True)

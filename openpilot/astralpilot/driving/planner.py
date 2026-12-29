@@ -19,6 +19,7 @@ A bad number in an input neither gets out of here nor stays in: see lowest() and
 from collections import deque
 
 import numpy as np
+import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.astralpilot.driving.early_brake import EarlyBrake
 from openpilot.astralpilot.driving.gap_hold import GapHold
@@ -59,6 +60,7 @@ class LongitudinalPlanner(commas.LongitudinalPlanner):
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
     super().__init__(CP, init_v, init_a, dt)
     self.mpc = LongitudinalMpc(dt=dt)
+    self.cruise_sm = messaging.SubMaster(['astralpilotCruise'])  # apart: without it the plan is as good
     self.driver_go = DriverGo(dt)
     self.open_road = OpenRoad(dt)
     self.launch = Launch(dt)
@@ -109,7 +111,9 @@ class LongitudinalPlanner(commas.LongitudinalPlanner):
     v_ego = CS.vEgo
     v_cruise = min(CS.vCruise, V_CRUISE_MAX) * CV.KPH_TO_MS
     v_cruise_initialized = CS.vCruise != V_CRUISE_UNSET
-    go = self.driver_go.update(sm['selfdriveState'].enabled and v_cruise_initialized, v_cruise, v_ego) and not force_decel
+    self.cruise_sm.update(0)
+    go = self.driver_go.update(sm['selfdriveState'].enabled and v_cruise_initialized, v_cruise, v_ego, self.cruise_sm['astralpilotCruise'].byMap) and \
+         not force_decel
     a_cruise_min = commas.A_CRUISE_MIN
     if force_decel:
       v_cruise = 0.0

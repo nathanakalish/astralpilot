@@ -1,12 +1,15 @@
 from types import SimpleNamespace as NS
 
-from openpilot.astralpilot.driving.selfdrive import Selfdrive, selfdrive
+from openpilot.astralpilot.driving.selfdrive import LESS_DISTANCE, MORE_DISTANCE, Selfdrive, selfdrive
+from openpilot.astralpilot.driving.steering import commas_alert
 from openpilot.cereal import custom, log, messaging
 from opendbc.car.structs import car
 from opendbc.car.subaru.values import CAR, SubaruSafetyFlags
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.selfdrived.events import AudibleAlert, EventName, Events
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import ET, AudibleAlert, EmptyAlert, EventName, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
 
 Waiting = custom.AstralpilotState.Waiting
@@ -30,7 +33,7 @@ class TestSelfdrive(OpenpilotTestCase):
     self.out.update(100)
 
   def alerts(self) -> list:
-    return self.own.add_alerts(self.CS, [])
+    return self.own.add_alerts(self.CS, [], EmptyAlert)
 
   def panda(self, allows: bool) -> None:
     msg = messaging.new_message('astralpilotPandaState', valid=True)
@@ -93,6 +96,63 @@ class TestSelfdrive(OpenpilotTestCase):
       self.own.read_params(params)
       self.step()
       assert self.out['astralpilotState'].laneCentering == on
+
+  def test_the_speed_limit_question(self):
+    pm, screen = messaging.PubMaster(['astralpilotCruise']), AlertManager()
+    self.on, self.frame = True, 0
+
+    def ask(limit: float, now: float, offered: float, *others) -> tuple:
+      """What is on the screen a frame later"""
+      msg = messaging.new_message('astralpilotCruise', valid=True)
+      cruise = msg.astralpilotCruise
+      cruise.speedLimit, cruise.setSpeed, cruise.offered = (v * CV.MPH_TO_MS for v in (limit, now, offered))
+      pm.send('astralpilotCruise', msg)
+      self.own.update(self.CS, self.events, self.on, self.on, self.cruise, self.sm)
+      self.frame += 1
+      screen.add_many(self.frame, self.own.add_alerts(self.CS, list(others), screen.current_alert))
+      screen.process_alerts(self.frame, set())
+      return screen.current_alert.alert_text_1, screen.current_alert.alert_text_2, screen.current_alert.audible_alert
+    nothing = ("", "", AudibleAlert.none)
+    assert ask(45, 40, 0) == nothing
+    assert ask(45, 40, 50) == ("Speed Limit 45", "Press RES + for 50 mph", AudibleAlert.prompt)
+    seen = [ask(45, 40, 50)[2] for _ in range(300)]
+    assert set(seen[:90]) == {AudibleAlert.prompt} and set(seen[110:]) == {AudibleAlert.none}, "once"
+    assert ask(50, 65, 55) == ("Speed Limit 50", "Press SET - for 55 mph", AudibleAlert.prompt)
+    assert ask(0, 40, 50)[0] == "New Speed Limit"
+    self.on = False
+    ask(45, 40, 50)
+    assert ask(45, 40, 50) == nothing, "cruise is off"
+    self.on = True
+
+    # the gas, or a hand on the wheel, begins later than the question and has nothing to show
+    for event, kind in ((EventName.gasPressedOverride, ET.OVERRIDE_LONGITUDINAL), (EventName.steerOverride, ET.OVERRIDE_LATERAL)):
+      ask(45, 40, 0)
+      ask(45, 40, 0)
+      ask(45, 40, 50)
+      override = commas_alert(event, kind, "Override")
+      assert all(ask(45, 40, 50, override)[0] == "Speed Limit 45" for _ in range(200))
+
+    # a warning stays up, and the question is heard once there is room for it
+    ask(45, 40, 0)
+    warning = commas_alert(EventName.steerSaturated, ET.WARNING, "Test")
+    for _ in range(150):
+      assert ask(45, 40, 60, warning)[0] == warning.alert_text_1
+    after = [ask(45, 40, 60) for _ in range(400)]
+    first = next(i for i, a in enumerate(after) if a[0] == "Speed Limit 45")
+    assert first > 50 and {a[2] for a in after[first:first + 90]} == {AudibleAlert.prompt}
+
+    self.own.sm.recv_time['astralpilotCruise'] -= 5.0
+    self.own.update(self.CS, self.events, True, True, self.cruise, self.sm)
+    assert self.alerts() == [], "card has gone"
+
+  def test_the_follow_distance_buttons(self):
+    def press(personality: int, *buttons, pressed=True) -> int:
+      CS = NS(buttonEvents=[car.CarState.ButtonEvent.new_message(pressed=pressed, type=b) for b in buttons])
+      return self.own.choose_personality(CS, personality)
+    aggressive, standard, relaxed = 0, 1, 2
+    assert [press(p, MORE_DISTANCE) for p in (aggressive, standard, relaxed)] == [standard, relaxed, relaxed]
+    assert [press(p, LESS_DISTANCE) for p in (aggressive, standard, relaxed)] == [aggressive, aggressive, standard]
+    assert press(standard) == standard and press(standard, MORE_DISTANCE, pressed=False) == standard and press(standard, 3) == standard
 
   def test_a_turn_too_tight(self):
     self.sm['carControl'].latActive = True

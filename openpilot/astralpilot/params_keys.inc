@@ -18,6 +18,9 @@
     {"QuietMode", {PERSISTENT, BOOL, "0"}},
     {"RoadViewColor", {PERSISTENT, BOOL, "1"}},
     {"ScreenTheme", {PERSISTENT, INT, "1"}},  // 0: standard, 1: Pleiades
+    {"SpeedLimitCruise", {PERSISTENT, INT, "0"}},  // 0: off, 1: ask first, 2: automatic
+    {"SpeedLimitOffset", {PERSISTENT, INT, "3"}},  // which of driving/limit_cruise.py's OFFSETS. 3: none
+    {"SpeedLimitOffsetUnit", {PERSISTENT, INT, "0"}},  // 0: mph, 1: percent
     {"SpeedLimitPid", {PERSISTENT, INT}},
     {"SpeedLimitSign", {PERSISTENT, INT, "0"}},  // 0: never, 1: when it changes, 2: always
     {"SteeringWithoutCruise", {PERSISTENT, BOOL, "0"}},

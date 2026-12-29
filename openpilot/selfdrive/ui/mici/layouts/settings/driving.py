@@ -1,4 +1,5 @@
 from openpilot.cereal import log
+from openpilot.astralpilot.ui.limit_cruise import LimitCruiseSettings
 from openpilot.astralpilot.ui.steering import driving_settings
 
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -31,9 +32,11 @@ class DrivingLayoutMici(NavScroller):
                                                    "Disable to use your car's stock driver assistance.")
 
     own_settings = driving_settings()
+    self._limit_cruise = LimitCruiseSettings()
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
+      *self._limit_cruise.buttons,
       *own_settings.values(),
       always_on_dm_toggle,
       ldw_toggle,
@@ -73,6 +76,7 @@ class DrivingLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
+    self._limit_cruise.refresh()
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)

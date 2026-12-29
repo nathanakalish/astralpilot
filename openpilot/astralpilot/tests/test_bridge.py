@@ -27,6 +27,7 @@ from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, Wa
 from openpilot.astralpilot.bridge.link import HANDED_OVER, Link, hardware_id
 from openpilot.astralpilot.bridge.requests import Requests, do, this_device
 from openpilot.astralpilot.bridge.settings import ONLY_OFF
+from openpilot.astralpilot.driving.limit_cruise import AUTOMATIC, Choice
 from openpilot.astralpilot.maps import choice
 from openpilot.cereal import log
 from opendbc.car.structs import car
@@ -735,6 +736,26 @@ class TestSettings(BridgeTest):
     assert self.values(device)["PathColors"] is True and "PathColors" not in self.values(self.device())
     assert settings.change(device, {"LongitudinalPersonality": "relaxed"}) is None and self.params.get("LongitudinalPersonality") == 2
     assert not this_device(self.params).controls_speed  # no car seen yet
+
+  def test_cruise_at_the_speed_limit(self):
+    device = self.device(controls_speed=True, own_driving=True)
+    offsets = {"SpeedLimitOffset", "SpeedLimitOffsetUnit"}
+    values = self.values(device)
+    assert values["SpeedLimitCruise"] == "off" and not offsets & set(values)
+    assert settings.change(device, {"SpeedLimitCruise": "automatic", "SpeedLimitOffset": "-10", "SpeedLimitOffsetUnit": "percent"}) is None, "all at once"
+    assert offsets <= set(self.values(device)) and self.values(device)["SpeedLimitOffset"] == "-10"
+    assert Choice.read(self.params) == Choice(AUTOMATIC, -10, True)
+    for other in (self.device(controls_speed=True), self.device(own_driving=True)):
+      assert not {"SpeedLimitCruise", *offsets} & set(self.values(other))
+      assert settings.change(other, {"SpeedLimitOffset": "0"}) == "This device doesn't have that setting"
+
+    self.params.put_bool("IsOffroad", False, block=True)
+    for change in ({"SpeedLimitCruise": "off"}, {"SpeedLimitOffset": "0"}, {"SpeedLimitOffsetUnit": "mph"}, {"IsMetric": True}):
+      assert settings.change(device, change) == ONLY_OFF, "nobody changes how fast the car goes under the driver"
+    self.params.put_bool("IsMetric", True, block=True)
+    assert settings.change(device, {"IsMetric": False}) == ONLY_OFF, "it would begin with that"
+    self.params.put("SpeedLimitCruise", 0, block=True)
+    assert settings.change(device, {"IsMetric": False}) is None
 
   def test_the_steerings_settings(self):
     names = {"LaneCentering", "SteeringWithoutCruise", "BlinkerPausesSteering"}

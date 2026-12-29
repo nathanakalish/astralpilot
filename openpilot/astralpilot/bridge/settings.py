@@ -32,6 +32,22 @@ class Device:
     return prime > 0 and prime != PRIME_LITE
 
   @property
+  def metric(self) -> bool:
+    return self.params.get_bool("IsMetric")
+
+  @property
+  def can_follow_limit(self) -> bool:
+    return self.own_driving and self.controls_speed and not self.metric
+
+  @property
+  def limit_cruise_on(self) -> bool:
+    return self.own_driving and self.controls_speed and self.params.get("SpeedLimitCruise", return_default=True) != 0
+
+  @property
+  def follows_limit(self) -> bool:
+    return self.limit_cruise_on and not self.metric
+
+  @property
   def off(self) -> bool:
     return self.params.get_bool("IsOffroad")
 
@@ -43,11 +59,12 @@ class Setting:
   text: str
   options: tuple[str, ...] = ()  # none: a switch. Otherwise the param has the number of one
   restarts: bool = False  # openpilot's driving processes. On the screen that is possible while it isn't engaged, from afar only while the car is off
-  only_off: bool = False  # the same without a restart: nobody else changes how the car drives under the driver
+  only_off: bool | Callable[[Device], bool] = False  # the same without a restart: nobody else changes how the car drives under the driver
   lock: str = ""  # a param that forbids a change
   only_here: str = ""  # shown, but not changed from afar, and why
   apply: Callable[[Params, bool], None] | None = None  # for a switch that is more than its param
   shown: Callable[[Device], bool] = lambda _: True
+  taken: Callable[[Device], bool] = lambda _: False  # also while it isn't shown: together with the setting it belongs to
 
   def value(self, params: Params) -> bool | str:
     if not self.options:
@@ -60,7 +77,8 @@ class Setting:
       return self.only_here
     if self.lock and device.params.get_bool(self.lock):
       return LOCKED
-    return ONLY_OFF if (self.restarts or self.only_off) and not device.off else None
+    only_off = self.only_off(device) if callable(self.only_off) else self.only_off
+    return ONLY_OFF if (self.restarts or only_off) and not device.off else None
 
   def fits(self, value: object) -> bool:
     return value in self.options if self.options else isinstance(value, bool)
@@ -94,6 +112,18 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     Setting("MatchSpeedometer", "match the speedometer",
             "Match the set speed to your car's speedometer, which may read slightly lower than Astralpilot does.\n" +
             "The speed shown on the comma matches it too.", only_off=True, shown=lambda d: d.own_driving and d.controls_speed),
+    Setting("SpeedLimitCruise", "cruise at the speed limit",
+            "Change the set speed when the speed limit changes, from OpenStreetMap. USA and Canada, in mph only.\n" +
+            "Ask first slows down by itself, and asks before it speeds up.\nAutomatic does both by itself.\n" +
+            "Both ask before they slow down by 10 mph or more on a freeway.\n" +
+            "Answer with RES + or SET - on the steering wheel, within 10 seconds.\n" +
+            "The map can be wrong, so watch the signs.\n" +
+            "Turn cruise off and on again after a change here.\nDownloads the map for your area, a few megabytes a month.",
+            options=("off", "ask first", "automatic"), only_off=True, shown=lambda d: d.can_follow_limit),
+    Setting("SpeedLimitOffset", "speed limit offset", "How far above or below the speed limit cruise is set.",
+            options=("-15", "-10", "-5", "0", "+5", "+10", "+15"), only_off=True, shown=lambda d: d.follows_limit, taken=lambda d: d.can_follow_limit),
+    Setting("SpeedLimitOffsetUnit", "offset unit", "Whether the offset is in mph or a percentage of the speed limit.", options=("mph", "percent"),
+            only_off=True, shown=lambda d: d.follows_limit, taken=lambda d: d.can_follow_limit),
     Setting("QuietMode", "quiet mode", "No chimes when Astralpilot engages or disengages.\nWarnings stay at full volume."),
     Setting("AlwaysOnDM", "always-on driver monitor", "Monitor the driver even when Astralpilot is not engaged.", lock="AlwaysOnDMLock"),
     Setting("IsLdwEnabled", "lane departure warnings",
@@ -115,7 +145,7 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     Setting("StreetName", "street name",
             "Briefly show the street name when it changes, from OpenStreetMap. USA and Canada only.\n" +
             "Downloads the map for your area, a few megabytes a month."),
-    Setting("IsMetric", "use metric units", ""),
+    Setting("IsMetric", "use metric units", "", only_off=lambda d: d.limit_cruise_on),  # which only works in mph
   )),
   ("Recording", (
     Setting("RecordFront", "record & upload cabin camera", "Upload cabin camera data to help improve driver monitoring.",
@@ -148,7 +178,7 @@ def describe(device: Device) -> list[dict]:
 
 def change(device: Device, values: dict) -> str | None:
   """All of them or none. Returns why not, for the person who asked"""
-  known = {s.key: s for _, settings in GROUPS for s in settings if s.shown(device)}
+  known = {s.key: s for _, settings in GROUPS for s in settings if s.shown(device) or s.taken(device)}
   for key, value in values.items():
     setting = known.get(key)
     if setting is None or not setting.fits(value):

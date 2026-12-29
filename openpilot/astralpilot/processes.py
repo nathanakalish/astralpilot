@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 from opendbc.car.structs import car
 from openpilot.astralpilot import connection
+from openpilot.astralpilot.maps import is_needed
 from openpilot.common.hardware import PC
 from openpilot.common.params import Params
 from openpilot.system.manager.process import DaemonProcess, ManagerProcess
@@ -21,7 +22,7 @@ def bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 def maps(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return params.get("SpeedLimitSign", return_default=True) != 0 or params.get_bool("StreetName") or bool(params.get("MapRegions")) or params.get_bool("MapList")
+  return is_needed(params) or bool(params.get("MapRegions")) or params.get_bool("MapList")
 
 
 def look_around(started: bool, params: Params, CP: car.CarParams) -> bool:

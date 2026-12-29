@@ -154,6 +154,7 @@ class Car:
 
     self.v_cruise_helper = VCruiseHelper(self.CP)
     self.speedometer = driving.speedometer(self.CP)
+    self.limit_cruise = driving.limit_follower(self.CP, self.CI)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -192,6 +193,8 @@ class Car:
     # TODO: mirror the carState.cruiseState struct?
     CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)
     CS.vCruiseCluster = float(self.v_cruise_helper.v_cruise_cluster_kph)
+    if self.limit_cruise is not None:
+      self.limit_cruise.update(CS)
     if self.speedometer is not None:
       self.speedometer.update(CS)
 
@@ -265,6 +268,8 @@ class Car:
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
       if self.speedometer is not None:
         self.speedometer.read_params(self.params)
+      if self.limit_cruise is not None:
+        self.limit_cruise.read_params(self.params)
       time.sleep(0.1)
 
   def card_thread(self):

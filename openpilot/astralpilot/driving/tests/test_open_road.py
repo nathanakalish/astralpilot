@@ -105,6 +105,15 @@ class TestDriverGo(OpenpilotTestCase):
     assert not go.update(True, 16.0, 8.0)
     assert not go.update(True, 16.0, 8.0)
 
+  def test_the_speed_limit_is_not_the_driver(self):
+    """limit_cruise.py changed the set speed"""
+    go = self.off()
+    for _ in range(200):
+      go.update(True, 16.0, 8.0)
+    assert not go.update(True, 25.0, 8.0, by_map=True) and not go.update(True, 25.0, 8.0, by_map=True)
+    assert go.update(True, 27.2, 8.0), "and then a tap"
+    assert go.update(True, 18.0, 8.0, by_map=True), "a lower limit doesn't end what the driver has begun"
+
   def test_not_near_the_set_speed_nor_off(self):
     assert not self.off().update(True, 9.0, 8.0)
     assert not self.off().update(False, 16.0, 8.0)

@@ -22,7 +22,7 @@ class Drive:
   def __init__(self, setting=True, main=False, screen=False):
     self.steering = Steering(NS(safetyConfigs=[NS(safetyParam=SubaruSafetyFlags.STEERING_ALONE.value if setting else 0)]))
     self.own = Selfdrive.__new__(Selfdrive)  # without its sockets
-    self.own.steering, self.own.turn_limit = self.steering, TurnLimit()
+    self.own.steering, self.own.turn_limit, self.own.asked = self.steering, TurnLimit(), 0.0
     self.with_screen, self.screen = screen, AlertManager()
     self.cruise, self.events = StateMachine(), Events()
     self.main, self.v, self.left, self.right, self.valid = main, 20.0, False, False, True
@@ -59,7 +59,7 @@ class Drive:
     clear = {ET.WARNING} - set(self.types) | ({ET.NO_ENTRY} if self.enabled or self.own.switched_on else set())
     sm = {'driverMonitoringState': NS(lockout=False)}
     alerts = self.events.create_alerts(self.types, [None, CS, sm, False, self.cruise.soft_disable_timer, None])
-    self.screen.add_many(self.frame, self.own.add_alerts(CS, alerts))
+    self.screen.add_many(self.frame, self.own.add_alerts(CS, alerts, self.screen.current_alert))
     self.screen.process_alerts(self.frame, clear)
 
   @property

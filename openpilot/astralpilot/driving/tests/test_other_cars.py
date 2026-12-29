@@ -20,6 +20,7 @@ from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.controls.lib import desire_helper as commas_desire, longcontrol as commas_long, longitudinal_planner as commas_planner
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
+from openpilot.selfdrive.selfdrived.events import EmptyAlert
 
 OTHERS = [p for p in PLATFORMS if p != SUBARU.SUBARU_IMPREZA_2020]
 
@@ -43,6 +44,7 @@ class TestOtherCars(OpenpilotTestCase):
       assert type(driving.long_control(CP)) is commas_long.LongControl
       assert type(driving.desire_helper(CP)) is commas_desire.DesireHelper
       assert type(selfdrive(CP)) is CommasSelfdrive and driving.lane_centering(CP) is None and driving.speedometer(CP) is None
+      assert driving.limit_follower(CP, None) is None
       driving.set_safety_param(CP, Params())
       assert CP.safetyConfigs[0].safetyParam == 0
     for fingerprint in OTHERS[::40]:
@@ -81,8 +83,9 @@ class TestOtherCars(OpenpilotTestCase):
     nothing.update_events(None, None, None)
     nothing.update(None, None, True, True, None, None)
     nothing.publish()
+    assert nothing.choose_personality(None, 1) == 1
     alerts: list = [object()]
-    assert nothing.add_alerts(None, alerts) is alerts and vars(nothing) == {} and not nothing.steers_alone and not nothing.switched_on
+    assert nothing.add_alerts(None, alerts, EmptyAlert) is alerts and vars(nothing) == {} and not nothing.steers_alone and not nothing.switched_on
 
   def test_who_steers(self):
     for active, enabled, own, alive in ((a, e, o, v) for a in (False, True) for e in (False, True) for o in (False, True) for v in (False, True)):
@@ -101,6 +104,9 @@ class TestHooks(OpenpilotTestCase):
                        ("selfdrive/controls/controlsd.py", "driving.long_control(self.CP)"),
                        ("selfdrive/car/card.py", "self.speedometer = driving.speedometer(self.CP)"), ("selfdrive/car/card.py", "self.speedometer.update(CS)"),
                        ("selfdrive/car/card.py", "self.speedometer.read_params(self.params)"),
+                       ("selfdrive/car/card.py", "self.limit_cruise = driving.limit_follower(self.CP, self.CI)"),
+                       ("selfdrive/car/card.py", "self.limit_cruise.update(CS)\n    if self.speedometer is not None:\n"),
+                       ("selfdrive/car/card.py", "self.limit_cruise.read_params(self.params)"),
                        ("selfdrive/controls/controlsd.py", "self.LaC = driving.torque_control(self.CP, self.CI, DT_CTRL)"),
                        ("selfdrive/controls/controlsd.py", "CC.latActive = driving.is_steering(self.CP, self.sm) and"),
                        ("selfdrive/controls/controlsd.py", "new_desired_curvature += self.lane_center.follow(self.sm, CC.latActive, self.curvature)"),
@@ -122,14 +128,17 @@ class TestHooks(OpenpilotTestCase):
     for method, line in ((SelfdriveD.update_alerts, "if self.enabled or self.astralpilot.switched_on:"),
                          (SelfdriveD.update_events, "if not (self.enabled or self.astralpilot.steers_alone) and"),
                          (SelfdriveD.__init__, "self.astralpilot = selfdrive(self.CP)"), (SelfdriveD.update_events, "self.astralpilot.update_events(CS, "),
-                         (SelfdriveD.update_alerts, "self.astralpilot.add_alerts(CS, alerts)"), (SelfdriveD.params_thread, "self.astralpilot.read_params("),
+                         (SelfdriveD.update_events, "personality = self.astralpilot.choose_personality(CS, self.personality)\n"),
+                         (SelfdriveD.update_alerts, "self.astralpilot.add_alerts(CS, alerts, self.AM.current_alert)"),
+                         (SelfdriveD.params_thread, "self.astralpilot.read_params("),
                          (SelfdriveD.step, "self.astralpilot.publish()\n    self.publish_selfdriveState(CS)"),
                          (SelfdriveD.step, "self.astralpilot.update(CS, ")):
       assert line in inspect.getsource(method), line
 
   def test_the_messages(self):
-    assert {'astralpilotState', 'astralpilotPandaState', 'astralpilotCommand'} <= set(messaging.SERVICE_LIST)
-    for name, number in (("astralpilotState", 137), ("astralpilotPandaState", 138), ("astralpilotCommand", 139)):
+    assert {'astralpilotState', 'astralpilotPandaState', 'astralpilotCommand', 'astralpilotMap', 'astralpilotCruise'} <= set(messaging.SERVICE_LIST)
+    for name, number in (("astralpilotState", 137), ("astralpilotPandaState", 138), ("astralpilotCommand", 139), ("astralpilotMap", 140),
+                         ("astralpilotCruise", 141)):
       field = log.Event.schema.fields[name]
       assert field.proto.ordinal.explicit == number, "one of the numbers comma keeps free for forks"
 

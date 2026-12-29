@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 
-from openpilot.astralpilot.maps.square import DEGREE, MARGIN, METERS, ONE_WAY, Square
+from openpilot.astralpilot.maps.square import DEGREE, KINDS, MARGIN, METERS, ONE_WAY, Square
 
 REACH = 60.0  # m: roads further away than this aren't looked at
 SEARCH = 500.0  # m around the car that are taken out of the map at a time
@@ -57,6 +57,11 @@ class Matcher:
   def off_the_map(self) -> bool:
     """More likely none of its roads than any"""
     return max(self.belief, key=lambda r: self.belief[r], default=-1) < 0
+
+  @property
+  def on_freeway(self) -> bool:
+    """Or on a road much like one: the one the limit is from"""
+    return self.limit > 0 and 0 <= self._known[0] <= KINDS.index("trunk")
 
   def use(self, square: Square | None) -> None:
     """Another map file. Its roads have other numbers"""

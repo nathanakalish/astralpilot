@@ -1,13 +1,14 @@
 """Says which speed limit and name the road has, and keeps the maps for it.
 
 A daemon, as athenad: not one of the processes openpilot waits for. Without it, or without a map or GPS, there is no sign and no name, and
-nothing else changes. It runs while somebody wants one of the two, has chosen regions to keep, or looks at the list of them.
+cruise doesn't follow the limit. It runs while somebody wants one of these, has chosen regions to keep, or looks at the list of them.
 """
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+from openpilot.astralpilot.maps import is_needed
 from openpilot.astralpilot.maps.choice import chosen_regions
 from openpilot.astralpilot.maps.files import DIR, Files
 from openpilot.astralpilot.maps.matcher import Fix, Matcher
@@ -27,7 +28,7 @@ ACCURATE = 15.0  # m. The first position of a drive can be 100 m off: all roads 
 
 
 def wanted(params: Params) -> bool:
-  return params.get("SpeedLimitSign", return_default=True) != 0 or params.get_bool("StreetName") or bool(chosen_regions(params)) or params.get_bool("MapList")
+  return is_needed(params) or bool(chosen_regions(params)) or params.get_bool("MapList")
 
 
 class Daemon:
@@ -81,6 +82,7 @@ class Daemon:
       fix = Fix(self.sm.logMonoTime[service] / 1e9, gps.latitude, gps.longitude, gps.bearingDeg, gps.speed, gps.horizontalAccuracy)
       number, out.speedLimitIsKmh = speed_of(self.matcher.update(fix))
       out.speedLimit = number * (CV.KPH_TO_MS if out.speedLimitIsKmh else CV.MPH_TO_MS)
+      out.freeway = self.matcher.on_freeway
       out.roadName = self.matcher.name
       out.state = "noMap" if self.matcher.square is None else "noRoad" if self.matcher.off_the_map else "road"
     self.pm.send("astralpilotMap", msg)
@@ -89,7 +91,7 @@ class Daemon:
     """One file. Whether there may be more"""
     regions, cellular = chosen_regions(self.params), self.params.get_bool("MapsOverCellular")
     # somebody who only looks at the list gets no more than that
-    on = bool(regions) or self.params.get("SpeedLimitSign", return_default=True) != 0 or self.params.get_bool("StreetName")
+    on = bool(regions) or is_needed(self.params)
     came = self.files.step(self.place if on else None, regions, metered, cellular)
     now = {**self.files.describe(regions), "loading": came, "metered": metered}
     if now != self.shown:

@@ -69,11 +69,12 @@ struct AstralpilotCommand @0xcd96dafb67a082d0 {
 }
 
 struct AstralpilotMap @0xb057204d7deadf3f {
-  # about the road the car is on, while somebody wants to see its speed limit
+  # about the road the car is on, while somebody wants to know its speed limit or name
   state @0 :State;
   speedLimit @1 :Float32;  # m/s, 0: not known
   roadName @2 :Text;  # empty without one
   speedLimitIsKmh @3 :Bool;  # what the signs along this road say, else mph
+  freeway @4 :Bool;  # or a road much like one
 
   enum State {
     road @0;
@@ -83,7 +84,22 @@ struct AstralpilotMap @0xb057204d7deadf3f {
   }
 }
 
-struct CustomReserved15 @0xbd443b539493bc68 {
+struct AstralpilotCruise @0xbd443b539493bc68 {
+  # from card, about a set speed that follows the speed limit
+  mode @0 :Mode;
+  speedLimit @1 :Float32;  # m/s, the one that counts. 0: not known
+  setSpeed @2 :Float32;  # m/s, as on the dash
+  offered @3 :Float32;  # m/s, the set speed after a tap toward it. 0: nothing to say yes to
+  byMap @4 :Bool;  # the set speed changed last with the limit, not by the driver's hand
+  offset @5 :Int8;
+  offsetIsPercent @6 :Bool;  # else mph
+  atLimit @7 :Bool;  # the set speed is the limit with the offset
+
+  enum Mode {
+    off @0;
+    ask @1;
+    automatic @2;
+  }
 }
 
 struct CustomReserved16 @0xfc6241ed8877b611 {
