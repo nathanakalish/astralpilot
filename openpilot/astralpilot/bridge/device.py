@@ -1,4 +1,4 @@
-"""What somebody can do with the device itself over the bridge, as in its own device settings. Only while the car is off."""
+"""What somebody can do with the device itself over the bridge, as in its own device settings. Only available while the car is off."""
 import time
 
 from openpilot.astralpilot import updates
@@ -23,7 +23,7 @@ def allow(device: Device, step: str) -> str | None:
   if not device.off or ignition():
     return ONLY_OFF
   if step == "go_back" and updates.version_before() is None:
-    return "There is no version to go back to"
+    return "There's no previous version to go back to"
   return None
 
 

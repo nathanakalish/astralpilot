@@ -4,6 +4,8 @@
     {"BridgeLink", {PERSISTENT | DONT_LOG, JSON}},
     {"BridgePid", {PERSISTENT, INT}},
     {"BridgeState", {PERSISTENT | DONT_LOG, JSON}},
+    {"CabinView", {PERSISTENT, INT, "0"}},  // 0: off, 1: while parked, 2: always
+    {"CommaConnection", {PERSISTENT, BOOL, "1"}},
     {"LaneCentering", {PERSISTENT, BOOL, "0"}},
     {"LookAround", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"MapList", {CLEAR_ON_MANAGER_START, BOOL}},
@@ -13,6 +15,7 @@
     {"MatchSpeedometer", {PERSISTENT, BOOL, "0"}},
     {"Offroad_UpdateUndone", {CLEAR_ON_MANAGER_START, JSON}},
     {"PathColors", {PERSISTENT, BOOL, "1"}},
+    {"QuietMode", {PERSISTENT, BOOL, "0"}},
     {"RoadViewColor", {PERSISTENT, BOOL, "1"}},
     {"ScreenTheme", {PERSISTENT, INT, "1"}},  // 0: standard, 1: Pleiades
     {"SpeedLimitPid", {PERSISTENT, INT}},

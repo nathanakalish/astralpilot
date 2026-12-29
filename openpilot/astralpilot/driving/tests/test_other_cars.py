@@ -137,7 +137,7 @@ class TestHooks(OpenpilotTestCase):
 class TestNothingElse(OpenpilotTestCase):
   def test_only_through_the_gate(self):
     """comma's files import our driving from one of these places, and nothing past them"""
-    allowed = {"openpilot.astralpilot": {"driving", "updates"}, "openpilot.astralpilot.driving": {"is_engaged", "is_partly_engaged", "selfdrive_timeout"},
+    allowed = {"openpilot.astralpilot": {"connection", "driving", "quiet", "updates"}, "openpilot.astralpilot.driving": {"is_engaged", "is_partly_engaged", "selfdrive_timeout"},
                "openpilot.astralpilot.driving.selfdrive": {"selfdrive"}}
     files = subprocess.run(["git", "grep", "-l", "astralpilot", "--", "openpilot/*.py"], cwd=BASEDIR, capture_output=True, text=True).stdout.split()
     if not files:

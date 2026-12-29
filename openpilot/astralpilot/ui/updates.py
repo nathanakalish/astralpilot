@@ -8,7 +8,7 @@ from openpilot.system.ui.lib.application import gui_app
 class GoBackButton(EngagedConfirmationButton):
   def __init__(self):
     super().__init__("go back", "go back", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70), updates.go_back, exit_on_confirm=False,
-                     description="Bring back the version from before the last update. The device restarts.")
+                     description="Go back to the version from before the last update. The device will restart.")
     self.set_enabled(lambda: ui_state.is_offroad())
     self.show_event()
 

@@ -33,7 +33,7 @@ class Unreachable(Exception):
 
 
 class Full(Unreachable):
-  """The bridge has no space left"""
+  """The bridge is out of space"""
 
 
 class NotPaired(Exception):
@@ -65,7 +65,7 @@ def parse_code(text: str) -> tuple[Pairing, str]:
   """What a bridge's QR code says: who it is, and the secret to pair with. ValueError for any other code."""
   url = urlsplit(text)
   if (url.scheme, url.netloc) != ("astralpilot", "pair"):
-    raise ValueError("not a bridge's code")
+    raise ValueError("not a bridge code")
   query = parse_qs(url.query)
   if query.get("v") != ["1"]:
     raise ValueError("a newer kind of code")

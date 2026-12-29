@@ -12,7 +12,7 @@ os.environ.setdefault("RAYLIB_BACKEND", "headless")
 from openpilot.astralpilot.driving import is_engaged, is_partly_engaged
 from openpilot.astralpilot.ui import onroad, steering
 from openpilot.astralpilot.ui.onroad import ModelRenderer
-from openpilot.astralpilot.ui.steering import TAP_HEIGHT, TAP_WIDTH, SpeedFade, SteeringFade, SteeringTap, steering_settings
+from openpilot.astralpilot.ui.steering import TAP_HEIGHT, TAP_WIDTH, SpeedFade, SteeringFade, SteeringTap, driving_settings
 from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from openpilot.common.params import Params
@@ -146,7 +146,8 @@ class TestSteering(OpenpilotTestCase):
 
   def test_settings(self):
     ui_state.CP, ui_state.has_longitudinal_control = None, True
-    controls = steering_settings()
+    controls = driving_settings()
+    assert controls.pop("QuietMode").is_visible, "for every car"
     assert not any(c.is_visible for c in controls.values())
     for fingerprint, shown in (("TOYOTA_RAV4_TSS2", False), ("SUBARU_IMPREZA_2020", True)):
       ui_state.CP = car.CarParams.new_message(carFingerprint=fingerprint).as_reader()

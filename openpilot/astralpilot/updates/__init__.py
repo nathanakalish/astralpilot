@@ -59,6 +59,6 @@ def tell(params: Params) -> None:
 
 
 def go_back(folder: Path = FOLDER) -> None:
-  """Puts it back and restarts. Only while the car is off"""
+  """Puts it back and restarts. Only available while the car is off"""
   nothing = subprocess.DEVNULL
   subprocess.Popen([folder / "guard.sh", "back", "asked"], start_new_session=True, stdin=nothing, stdout=nothing, stderr=nothing)

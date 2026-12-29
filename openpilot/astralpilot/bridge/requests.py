@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 
 from opendbc.car.structs import car
-from openpilot.astralpilot.bridge import device as this, settings, software
+from openpilot.astralpilot.bridge import device as this, look, settings, software
 from openpilot.astralpilot.bridge.client import Bridge, NotPaired, Pairing, Unreachable
 from openpilot.astralpilot.bridge.live import Live
 from openpilot.astralpilot.bridge.look import Look
@@ -111,7 +111,7 @@ class Requests:
         failures += 1
 
   def state(self) -> dict:
-    return {**state(this_device(self.params), self.network), "wifi": self.wifi.describe()}
+    return {**state(this_device(self.params), self.network), "wifi": self.wifi.describe(), "look": look.describe(self.params)}
 
   def reach(self, bridge: Bridge) -> bool:
     """Whether the bridge can be reached over a new connection"""

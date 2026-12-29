@@ -71,15 +71,15 @@ def details(state: dict) -> str:
         lines.append(f"Sign in again by {datetime.date.fromisoformat(expires):%b %-d, %Y}")
       return "\n".join(lines)
     case "sign_in":
-      return "Scan this with your phone, and sign in to Tailscale." if state.get("url") else "Getting a code..."
+      return "Scan this with your phone and sign in to Tailscale." if state.get("url") else "Getting a code..."
     case "approval":
       return "Approve this device in Tailscale's admin console."
     case "stopped":
-      return "Tailscale was told to disconnect on this device."
+      return "Tailscale was disconnected on this device."
     case "error":
       return f"Tailscale: {state.get('error', 'error')}.\nTrying again soon."
     case "off":
-      return "Reach this device from your own phone and computers, wherever they are."
+      return "Connect to this device from your phone and computers, anywhere."
     case _:
       return summary(state).capitalize() + "..."
 
@@ -110,15 +110,15 @@ class TailscaleLayout(NavScroller):
     self._next_refresh = 0.0
 
     self._toggle = BigParamControl("tailscale", "TailscaleEnabled",
-                                   description="Tailscale is a private network for your own devices. It is free for personal use.\n" +
-                                               "SSH and ADB have their own switches in the developer settings.")
+                                   description="Tailscale is a private network for your devices. It's free for personal use.\n" +
+                                               "Turn SSH and ADB on or off in the developer settings.")
     self._code = SignInCode()
     self._code.set_visible(lambda: bool(self._state.get("url")))
     self._info = GreyBigButton("", "")
     self._sign_out = EngagedConfirmationButton("sign out", "sign out", nodes_texture(64), lambda: ui_state.params.put_bool("TailscaleSignOut", True),
-                                               description="Take this device off your tailnet.")
+                                               description="Remove this device from your tailnet.")
     self._sign_out.set_visible(lambda: self._state["state"] in ("on", "approval", "stopped"))
-    note = GreyBigButton("", "This device can reach your others too. Lost or sold? Remove it in Tailscale's admin console.")
+    note = GreyBigButton("", "This device can also connect to your others. If it's lost or sold, remove it in Tailscale's admin console.")
     note.set_visible(lambda: self._state["state"] in ("off", "sign_in", "on"))
     self._scroller.add_widgets([self._toggle, self._code, self._info, self._sign_out, note])
     self._keep_awake = False

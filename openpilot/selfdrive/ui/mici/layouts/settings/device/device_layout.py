@@ -3,6 +3,7 @@ import raylib_nb as rl
 from collections.abc import Callable
 from typing import Union
 
+from openpilot.astralpilot.ui.state import state as own_state
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.time_helpers import system_time_valid
@@ -150,6 +151,7 @@ class DeviceLayoutMici(NavScroller):
 
     self._fcc_dialog: MiciFccModal | None = None
     self._pairing_button = PairBigButton()
+    self._pairing_button.set_visible(lambda: own_state.comma_connection)
     self._pending_pairing_grow_animation = False
 
     def power_off_callback():

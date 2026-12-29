@@ -1,7 +1,7 @@
-"""Pictures of what the road cameras see, while the car is parked and somebody looks at them over the bridge. Never the cabin camera.
+"""Pictures of what the cameras see, while somebody looks at them over the bridge. The cabin camera only if CabinView allows it, which is changed in the car.
 
-The cameras start for it, by LookAround (see processes.py), and stop when nobody looks any more and when the car is started. They draw on the car's battery
-and warm the device up, so also after a while, and when either is in a bad way.
+While the car is parked the cameras start for it, by LookAround (see processes.py), and stop when nobody looks any more and when the car is started. They draw
+on the car's battery and warm the device up, so also after a while, and when either is in a bad way. While it is on, they run anyway.
 """
 import io
 import threading
@@ -13,7 +13,7 @@ import numpy as np
 
 from msgq.visionipc import VisionIpcClient
 from openpilot.astralpilot.bridge.client import SOON, Bridge, NotPaired, Unreachable
-from openpilot.astralpilot.bridge.settings import ONLY_OFF, Device
+from openpilot.astralpilot.bridge.settings import Device
 from openpilot.astralpilot.metering import Metering
 from openpilot.cereal import log, messaging
 from openpilot.cereal.visionipc import VisionStreamType
@@ -22,7 +22,8 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
 NAME = "look"  # of its thread
-CAMERAS = {"road": VisionStreamType.VISION_STREAM_NARROW_ROAD, "wide": VisionStreamType.VISION_STREAM_WIDE_ROAD}
+CAMERAS = {"road": VisionStreamType.VISION_STREAM_NARROW_ROAD, "wide": VisionStreamType.VISION_STREAM_WIDE_ROAD, "cabin": VisionStreamType.VISION_STREAM_CABIN}
+WHILE_PARKED, ALWAYS = 1, 2  # CabinView
 LONGEST = 10 * 60  # s after somebody has asked
 ALTOGETHER = 40 * 60  # s until the car was driven again
 CHECK = 30  # s between two looks at heat and battery
@@ -31,6 +32,16 @@ SETTLE = 40  # frames until the exposure is right
 FAILURES = 3  # in a row that the bridge doesn't take
 LOW_BATTERY = 12.0  # V. At 11.8 the device switches itself off
 ThermalStatus, NetworkType = log.DeviceState.ThermalStatus, log.DeviceState.NetworkType
+
+
+def allowed(params: Params, driving: bool) -> list[str]:
+  """The cameras somebody can look through"""
+  cabin = params.get("CabinView", return_default=True)
+  return [c for c in CAMERAS if c != "cabin" or cabin == ALWAYS or (cabin == WHILE_PARKED and not driving)]
+
+
+def describe(params: Params) -> dict[str, list[str]]:
+  return {"parked": allowed(params, False), "driving": allowed(params, True)}
 
 
 def shrink(plane: np.ndarray, by: int) -> np.ndarray:
@@ -65,6 +76,7 @@ def finish(params: Params) -> None:
     if thread.name == NAME:
       thread.join(SOON + 1)
   params.put_bool("LookAround", False, block=True)
+  params.put_bool("DisableDriverCameraIR", False, block=True)
 
 
 def on_wifi() -> bool:
@@ -79,27 +91,30 @@ class Look:
     self.sm: messaging.SubMaster | None = None
     self.looked = 0.0  # s since the car was driven
     self.camera = "road"
+    self.driving = False  # when somebody asked
     self.until = 0.0
     self.thread: threading.Thread | None = None
 
   def start(self, device: Device, values: dict) -> str | None:
     """Returns why not"""
     if values.get("camera") not in CAMERAS:
-      return "There is no such camera"
-    if not device.off:
-      return ONLY_OFF
-    if self.looked > ALTOGETHER:
-      return "The cameras ran for 40 minutes since the last drive. That is enough for the car's battery"
-    if (problem := self.problem(wait=2)) is not None:
+      return "That camera doesn't exist"
+    driving = not device.off
+    if values["camera"] not in allowed(self.params, driving):
+      return "The cabin camera is only available while the car is off" if values["camera"] in allowed(self.params, False) else \
+        "Cabin camera view is turned off on the device"
+    if not driving and self.looked > ALTOGETHER:
+      return "The cameras have run for 40 minutes since the last drive. To save the car's battery, they'll be available again after the next one"
+    if (problem := self.problem(driving, wait=2)) is not None:
       return problem
     with self.lock:
-      self.camera, self.until = values["camera"], self.clock() + LONGEST
+      self.camera, self.driving, self.until = values["camera"], driving, self.clock() + LONGEST
       if self.thread is None:
         self.thread = threading.Thread(target=self.run, name=NAME, daemon=True)
         self.thread.start()
     return None
 
-  def problem(self, wait: float = 0) -> str | None:
+  def problem(self, driving: bool, wait: float = 0) -> str | None:
     if (sm := self.sm) is None:
       sm = self.sm = messaging.SubMaster(["deviceState", "peripheralState"])
     end = time.monotonic() + wait
@@ -107,8 +122,8 @@ class Look:
     while not all(sm.seen.values()) and time.monotonic() < end:
       sm.update(100)
     if sm.seen["deviceState"] and sm["deviceState"].thermalStatus >= ThermalStatus.overheated:
-      return "This device is too warm right now"
-    if sm.seen["peripheralState"] and 5 < sm["peripheralState"].voltage / 1000 < LOW_BATTERY:
+      return "The device is too hot right now"
+    if not driving and sm.seen["peripheralState"] and 5 < sm["peripheralState"].voltage / 1000 < LOW_BATTERY:
       return "The car's battery is low"
     return None
 
@@ -119,13 +134,16 @@ class Look:
     self.looked = 0.0
 
   def wanted(self) -> bool:
-    return self.clock() < self.until and self.params.get_bool("IsOffroad")
+    """Not over a start of the car, or its end: the cameras start again then"""
+    driving = not self.params.get_bool("IsOffroad")
+    return self.clock() < self.until and driving == self.driving and self.camera in allowed(self.params, driving)
 
   def run(self) -> None:
     bridge = self.bridge()
     try:
       while True:
-        self.params.put_bool("LookAround", True, block=True)
+        if not self.driving:
+          self.params.put_bool("LookAround", True, block=True)
         try:
           self.send_pictures(bridge)
         except NotPaired:
@@ -136,6 +154,7 @@ class Look:
         with self.lock:  # somebody may have asked again a moment ago
           if not self.wanted():
             self.params.put_bool("LookAround", False, block=True)
+            self.params.put_bool("DisableDriverCameraIR", False, block=True)
             self.thread = None
             return
     finally:
@@ -145,14 +164,16 @@ class Look:
     camera, client, failures, started, last, checked = "", None, 0, self.clock(), self.clock(), self.clock()
     while self.wanted():
       began, metered = self.clock(), self.metered()
-      self.looked, last = self.looked + began - last, began
+      self.looked, last = self.looked + (0.0 if self.driving else began - last), began
       if began - checked > CHECK:
         checked = began
-        if self.looked > ALTOGETHER or self.problem() is not None:
+        if (not self.driving and self.looked > ALTOGETHER) or self.problem(self.driving) is not None:
           return self.stop()
       if client is None or camera != self.camera:
         camera = self.camera
         client = VisionIpcClient("camerad", CAMERAS[camera], True)
+        if not self.driving:  # all cameras run then, and nobody needs light in the cabin for a look at the road
+          self.params.put_bool("DisableDriverCameraIR", camera != "cabin", block=True)
       buf = client.recv(500) if client.is_connected() or client.connect(False) else None
       if buf is None or client.frame_id < SETTLE:
         if buf is None and began - started > START:

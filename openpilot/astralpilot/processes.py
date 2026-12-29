@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterable
 
 from opendbc.car.structs import car
+from openpilot.astralpilot import connection
 from openpilot.common.hardware import PC
 from openpilot.common.params import Params
 from openpilot.system.manager.process import DaemonProcess, ManagerProcess
@@ -28,8 +29,25 @@ def look_around(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("LookAround") and params.get("BridgeLink") is not None
 
 
+def only_connected(p: ManagerProcess) -> None:
+  openpilots_own = p.should_run
+
+  def should_run(started: bool, params: Params, CP: car.CarParams) -> bool:
+    if connection.is_on(params):
+      return openpilots_own(started, params, CP)
+    if isinstance(p, DaemonProcess):
+      connection.end(p, params)
+    return False
+  p.should_run = should_run
+
+
 def add_reasons(procs: Iterable[ManagerProcess]) -> None:
-  """For openpilot's own processes to run"""
+  """For openpilot's own processes to run, or not to"""
+  procs = list(procs)
+  for p in procs:
+    if p.name in connection.PROCESSES:
+      only_connected(p)
+
   camerad = next(p for p in procs if p.name == "camerad")
   openpilots_own = camerad.should_run
   driving = False

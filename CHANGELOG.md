@@ -15,7 +15,10 @@ Astralpilot 0.1 (2026-12-26)
 * Maps for drives without a signal: the map around the car loads by itself, and in the settings you can load states, provinces or a whole country beforehand
 * Tailscale in the network settings: a private network for your own devices, to reach the comma over SSH from anywhere. Off until you switch it on
 * A bridge in the network settings: scan the code of an Astralpilot Bridge, a program for your own server, and it keeps all your drives, and lets you change settings, choose maps and update the comma from its page. Off until you do
-* The bridge can do more from afar: it shows where the car is and how the device is, and while the car is off it can show what the road cameras see, join a Wi-Fi network, restart the device and reset its calibration. Video in full quality goes over when you ask for a minute of it. Never the cabin camera
+* More on the bridge: where the car is, how the device is doing, and what the road cameras see right now. While the car is off, it can also join a Wi-Fi network, restart the device and reset its calibration. Full-quality video is sent when you ask for a minute of it
+* Cabin camera view: see inside your car live from the bridge, only while parked or always. It's off until you turn it on, which only works on the comma itself, and the video isn't saved
+* A comma connect switch in the network settings. When it's off, nothing is uploaded to comma, and the device doesn't check in with your comma account. It's on by default, as in openpilot
+* Quiet mode: no chimes when Astralpilot engages or disengages. Warnings stay at full volume
 * An update that doesn't start is taken back by itself, and in the software settings you can go back to the version from before the last update
 * An About page at the end of the settings
 * Three mistakes in openpilot put right: video you bookmark is now really deleted last, the car's own location recovers within seconds after a sensor was wrong for a moment, and a setting saved by another version can't keep the screen from starting

@@ -77,25 +77,25 @@ class Wifi:
     """Returns why not"""
     name, password = values.get("name"), values.get("password")
     if self.joining is not None:
-      return "This device is joining a network already"
+      return "Already connecting to a network"
     known = next((n for n in self.networks if n["name"] == name), None)
     if known is None:
-      return "This device doesn't see that network"
+      return "The device can't find that network"
     if known["connected"]:
-      return "It is connected already"
+      return "Already connected"
     if known["secure"] and not known["saved"] and not password:
       return "This network needs a password"
     if password and not 8 <= len(password) <= 63:
-      return "A Wi-Fi password has 8 to 63 characters"
+      return "Wi-Fi passwords are 8 to 63 characters long"
     self.use()  # so it doesn't rest before it has begun
     return None
 
   def forget(self, values: dict) -> str | None:
     known = next((n for n in self.networks if n["name"] == values.get("name")), None)
     if known is None or not known["saved"]:
-      return "This device doesn't know that network"
+      return "The device doesn't have that network saved"
     if known["connected"] or self.joining is not None:
-      return "Not while it is connected through it"
+      return "The device is using that network right now"
     manager = self.use()
     manager.forget_connection(known["name"], block=True)
     end = time.monotonic() + 2
@@ -118,7 +118,7 @@ class Wifi:
         problem = self.try_to_join(manager, name, password, is_new)
       except Exception:
         cloudlog.exception("bridge: joining a Wi-Fi network")
-        problem = f"{name} couldn't be joined"
+        problem = f"Couldn't connect to {name}"
       if problem is not None:
         cloudlog.warning("bridge: a Wi-Fi network couldn't be used")
         self.go_back(manager, name, before, is_new)
@@ -126,7 +126,7 @@ class Wifi:
       self.list_networks(manager)
     except Exception:
       cloudlog.exception("bridge: going back to the Wi-Fi network from before")
-      self.problem = f"{name} couldn't be joined"
+      self.problem = f"Couldn't connect to {name}"
     finally:
       self.asked = self.clock()
       self.joining = None
@@ -147,7 +147,7 @@ class Wifi:
       manager.connect_to_network(name, password or "")
       self.wait(connected, JOIN, refused)
     if not connected():
-      return f"The password for {name} is wrong" if refused() else f"{name} couldn't be joined"
+      return f"Wrong password for {name}" if refused() else f"Couldn't connect to {name}"
     self.moved()
     return None if self.wait(self.reach, REACH) else f"The bridge can't be reached through {name}"
 

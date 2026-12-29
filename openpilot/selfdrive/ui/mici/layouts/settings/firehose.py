@@ -3,6 +3,7 @@ import threading
 import time
 import raylib_nb as rl
 
+from openpilot.astralpilot import connection
 from openpilot.common.api import api_get
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
@@ -89,7 +90,7 @@ class FirehoseLayoutBase(Widget):
   def _update_loop(self):
     drop_realtime()
     while self._running:
-      if not ui_state.started and device._awake:
+      if not ui_state.started and device._awake and connection.is_on(self._params):
         self._fetch_firehose_stats()
       time.sleep(self.UPDATE_INTERVAL)
 

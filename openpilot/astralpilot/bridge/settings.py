@@ -5,11 +5,13 @@ Left out on purpose: whatever could cut the device off (Wi-Fi, roaming, Tailscal
 import dataclasses
 from collections.abc import Callable
 
+from openpilot.astralpilot import connection
 from openpilot.common.params import Params
 
-ONLY_OFF = "Only while the car is off"
+ONLY_OFF = "Only available while the car is off"
 LOCKED = "Locked on this device"
-ONLY_HERE = "Only on the device itself, under Developer: it explains there what changes"
+UNDER_DEVELOPER = "Can only be changed on the device, under Developer"
+IN_THE_CAR = "Can only be changed on the device"
 PRIME_LITE = 2  # of prime_state.PrimeType, which would load a lot: the only plan without a SIM
 
 
@@ -43,7 +45,8 @@ class Setting:
   restarts: bool = False  # openpilot's driving processes. On the screen that is possible while it isn't engaged, from afar only while the car is off
   only_off: bool = False  # the same without a restart: nobody else changes how the car drives under the driver
   lock: str = ""  # a param that forbids a change
-  only_here: bool = False  # shown, but not changed from afar
+  only_here: str = ""  # shown, but not changed from afar, and why
+  apply: Callable[[Params, bool], None] | None = None  # for a switch that is more than its param
   shown: Callable[[Device], bool] = lambda _: True
 
   def value(self, params: Params) -> bool | str:
@@ -54,7 +57,7 @@ class Setting:
 
   def locked(self, device: Device) -> str | None:
     if self.only_here:
-      return ONLY_HERE
+      return self.only_here
     if self.lock and device.params.get_bool(self.lock):
       return LOCKED
     return ONLY_OFF if (self.restarts or self.only_off) and not device.off else None
@@ -63,7 +66,9 @@ class Setting:
     return value in self.options if self.options else isinstance(value, bool)
 
   def change(self, params: Params, value: bool | str) -> None:
-    if self.options:
+    if self.apply is not None:
+      self.apply(params, value is True)
+    elif self.options:
       params.put(self.key, self.options.index(str(value)), block=True)
     else:
       params.put_bool(self.key, value is True, block=True)
@@ -76,19 +81,20 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
             "Relaxed follows at the same distance as Standard, with gentler acceleration.\nUse the steering wheel distance button on supported cars.",
             options=("aggressive", "standard", "relaxed"), shown=lambda d: d.controls_speed),
     Setting("AlphaLongitudinalEnabled", "alpha longitudinal",
-            "Use alpha Astralpilot longitudinal control instead of stock ACC. This may disable Automatic Emergency Braking (AEB).", only_here=True,
+            "Use alpha Astralpilot longitudinal control instead of stock ACC. This may disable Automatic Emergency Braking (AEB).", only_here=UNDER_DEVELOPER,
             shown=lambda d: d.could_control_speed),
     Setting("LaneCentering", "lane centering",
-            "Keep to the middle of the lane, and off its lines.\nOff, the driving model picks its own place in the lane.",
+            "Stay centered in the lane and away from the lines.\nWhen off, the driving model picks its own position in the lane.",
             only_off=True, shown=lambda d: d.own_driving),
     Setting("SteeringWithoutCruise", "steering without cruise",
-            "Keep steering after you brake. The main switch turns it on and off.\n" +
-            "Tap the wheel on the comma to switch only the steering, also with cruise on.", only_off=True, shown=lambda d: d.own_driving),
-    Setting("BlinkerPausesSteering", "pause steering with the blinker", "Let go of the wheel while one blinker is on under 25 mph (40 km/h).",
+            "Keep steering after you brake. Turn it on or off with the main cruise switch.\n" +
+            "Tap the wheel on the comma to turn only the steering on or off, even with cruise on.", only_off=True, shown=lambda d: d.own_driving),
+    Setting("BlinkerPausesSteering", "pause steering with the blinker", "Stop steering while a turn signal is on below 25 mph (40 km/h).",
             only_off=True, shown=lambda d: d.own_driving),
     Setting("MatchSpeedometer", "match the speedometer",
-            "Drive the set speed by your car's own speedometer, which may show a little less than Astralpilot measures.\n" +
-            "The speed on the comma is the speedometer's too.", only_off=True, shown=lambda d: d.own_driving and d.controls_speed),
+            "Match the set speed to your car's speedometer, which may read slightly lower than Astralpilot does.\n" +
+            "The speed shown on the comma matches it too.", only_off=True, shown=lambda d: d.own_driving and d.controls_speed),
+    Setting("QuietMode", "quiet mode", "No chimes when Astralpilot engages or disengages.\nWarnings stay at full volume."),
     Setting("AlwaysOnDM", "always-on driver monitor", "Monitor the driver even when Astralpilot is not engaged.", lock="AlwaysOnDMLock"),
     Setting("IsLdwEnabled", "lane departure warnings",
             "Warn when you drift across a detected lane line.\nOnly above 31 mph (50 km/h), with no turn signal."),
@@ -97,18 +103,18 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
   )),
   ("Screen", (
     Setting("ScreenTheme", "theme",
-            "Pleiades: a star cluster behind the home screen, and its color in place of green while driving.\n" +
+            "Pleiades adds a star cluster to the home screen and replaces green with its own color while driving.\n" +
             "Orange and red mean the same in both.",
             options=("standard", "pleiades")),
-    Setting("RoadViewColor", "road in color", "Keep the camera picture in color while Astralpilot drives."),
-    Setting("PathColors", "path colors", "Amber where Astralpilot means to slow down, and red while it brakes hard or for a stop.",
+    Setting("RoadViewColor", "road in color", "Keep the camera view in color while Astralpilot is driving."),
+    Setting("PathColors", "path colors", "Amber when Astralpilot plans to slow down, red when it brakes hard or for a stop.",
             shown=lambda d: d.controls_speed),
     Setting("SpeedLimitSign", "speed limit sign",
-            "The speed limit of the road you are on, from OpenStreetMap. In the USA and Canada only.\n" +
-            "The map of your area is downloaded, a few megabytes a month.", options=("never", "when it changes", "always")),
+            "Show the speed limit of the road you're on, from OpenStreetMap. USA and Canada only.\n" +
+            "Downloads the map for your area, a few megabytes a month.", options=("never", "when it changes", "always")),
     Setting("StreetName", "street name",
-            "The name of the street for a moment when it changes, from OpenStreetMap. In the USA and Canada only.\n" +
-            "The map of your area is downloaded, a few megabytes a month."),
+            "Briefly show the street name when it changes, from OpenStreetMap. USA and Canada only.\n" +
+            "Downloads the map for your area, a few megabytes a month."),
     Setting("IsMetric", "use metric units", ""),
   )),
   ("Recording", (
@@ -116,8 +122,14 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
             restarts=True, lock="RecordFrontLock"),
     Setting("RecordAudio", "record & upload mic audio",
             "Record microphone audio while driving.\nAudio is included in dashcam videos in comma connect.", restarts=True),
+    Setting("CabinView", "cabin camera view",
+            "See inside your car live from the bridge.\nThe video isn't saved.",
+            options=("off", "while parked", "always"), only_here=IN_THE_CAR),
   )),
   ("Network", (
+    Setting("CommaConnection", "comma connect",
+            "Upload drives to comma and stay linked to your comma account.\nTurning it back on only uploads new drives.",
+            only_off=True, apply=connection.switch),
     Setting("GsmMetered", "cellular metered", "Prevent large uploads over the cellular connection.", shown=lambda d: not d.full_prime),
   )),
 )

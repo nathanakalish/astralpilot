@@ -517,7 +517,7 @@ class TestLink(BridgeTest):
       link_.step()
       assert len(self.bridge.syncs) == count
     assert self.state()["state"] == "unreachable" and self.state()["files"] == 3 and self.state()["seen"] > 0
-    another = Link(self.params, self.root, lambda: self.now)  # after a restart, still out of reach
+    another = Link(self.params, self.root, lambda: self.now)  # after a restart, still can't connect
     another.step()
     self.now += link.RETRY[0]
     another.step()
@@ -723,7 +723,7 @@ class TestSettings(BridgeTest):
     assert settings.change(device, {"IsMetric": True, "RecordAudio": True}) == ONLY_OFF and not self.params.get_bool("IsMetric")
     assert settings.change(device, {"IsMetric": True}) is None
     locked = {s["key"] for group in settings.describe(device) for s in group["settings"] if s["locked"]}
-    assert locked == {"OpenpilotEnabledToggle", "RecordFront", "RecordAudio"}
+    assert locked == {"OpenpilotEnabledToggle", "RecordFront", "RecordAudio", "CabinView", "CommaConnection"}
 
   def test_commas_locks(self):
     self.params.put_bool("AlwaysOnDMLock", True, block=True)
@@ -755,8 +755,21 @@ class TestSettings(BridgeTest):
     device = self.device(could_control_speed=True)
     assert self.values(device)["AlphaLongitudinalEnabled"] is False
     for value in (True, False):
-      assert settings.change(device, {"AlphaLongitudinalEnabled": value}) == settings.ONLY_HERE
+      assert settings.change(device, {"AlphaLongitudinalEnabled": value}) == settings.UNDER_DEVELOPER
     assert not self.params.get_bool("AlphaLongitudinalEnabled")
+
+  def test_who_sees_the_cabin_is_decided_on_the_device(self):
+    for value in ("always", "while parked"):
+      assert settings.change(self.device(), {"CabinView": value}) == settings.IN_THE_CAR
+    assert self.values(self.device())["CabinView"] == "off" and self.params.get("CabinView", return_default=True) == 0
+
+  def test_the_connection_to_comma(self):
+    device = self.device()
+    assert self.values(device)["CommaConnection"] is True
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert settings.change(device, {"CommaConnection": False}) == ONLY_OFF
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert settings.change(device, {"CommaConnection": False}) is None and self.values(device)["CommaConnection"] is False
 
   def test_which_car(self):
     for fingerprint, alpha, own in (("SUBARU_IMPREZA_2020", True, True), ("SUBARU_OUTBACK", False, False), ("TOYOTA_RAV4_TSS2", False, False)):
@@ -856,7 +869,7 @@ class TestSoftware(BridgeTest):
     params.put("UpdaterState", "idle", block=True)
     params.put_bool("UpdaterFetchAvailable", True, block=True)
     assert software.describe(self.device)["state"] == "available"
-    assert software.follow(self.device, "install", {}) == "There is nothing to install"
+    assert software.follow(self.device, "install", {}) == "There's nothing to install"
     assert software.follow(self.device, "download", {}) is None and self.signals[-1] == "SIGHUP"
 
     params.put_bool("UpdaterFetchAvailable", False, block=True)
@@ -877,8 +890,8 @@ class TestSoftware(BridgeTest):
 
   def test_another_branch(self):
     self.params.put("UpdaterAvailableBranches", "dev,main", block=True)
-    assert software.follow(self.device, "choose_branch", {"target_branch": "evil"}) == "There is no such branch"
-    assert software.follow(self.device, "choose_branch", {}) == "There is no such branch" and self.signals == []
+    assert software.follow(self.device, "choose_branch", {"target_branch": "evil"}) == "That branch doesn't exist"
+    assert software.follow(self.device, "choose_branch", {}) == "That branch doesn't exist" and self.signals == []
     assert software.follow(self.device, "choose_branch", {"target_branch": "main"}) is None
     assert self.params.get("UpdaterTargetBranch") == "main" and self.signals == ["SIGUSR1"]
 
@@ -924,7 +937,7 @@ class TestSoftware(BridgeTest):
 
   def test_offline(self):
     self.online = False
-    assert software.follow(self.device, "check", {}) == "This device needs to be online first"
+    assert software.follow(self.device, "check", {}) == "The device needs to be online first"
 
 
 class TestRequests(BridgeTest):

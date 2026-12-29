@@ -4,6 +4,7 @@ import threading
 import time
 import requests
 
+from openpilot.astralpilot import connection
 from openpilot.common.api import api_get
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
@@ -76,7 +77,7 @@ class Notifications:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while True:
-      if not ui_state.started and device.awake:
+      if not ui_state.started and device.awake and connection.is_on(self._params):
         try:
           self._fetch_notifications()
         except Exception as e:

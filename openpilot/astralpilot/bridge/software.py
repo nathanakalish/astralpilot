@@ -11,8 +11,8 @@ from openpilot.common.params import Params
 from openpilot.common.time_helpers import system_time_valid
 
 UPDATER = "openpilot.system.updated.updated"
-NOT_NOW = "This device is looking for an update already"
-NO_UPDATER = "The updater isn't running on this device"
+NOT_NOW = "Already checking for updates"
+NO_UPDATER = "The updater isn't running on the device"
 STARTS = 4.0  # s for the updater to say that it is at work. It may take longer after a failure, and then the page sees it a little later
 
 
@@ -80,17 +80,17 @@ def follow(device: Device, step: str, values: dict) -> str | None:
   if now["state"] == "busy":
     return NOT_NOW
   if step == "install":
-    return None if now["state"] == "ready" else "There is nothing to install"
+    return None if now["state"] == "ready" else "There's nothing to install"
   if not system_time_valid():
-    return "This device needs to be online first"
+    return "The device needs to be online first"
   if not signal_updater("0"):  # only asks whether it is there
     return NO_UPDATER
   if step == "choose_branch":
     if values.get("target_branch") not in now["branches"]:
-      return "There is no such branch"
+      return "That branch doesn't exist"
     params.put("UpdaterTargetBranch", values["target_branch"], block=True)
   elif step == "download" and now["state"] not in ("available", "failed"):
-    return "There is nothing to download"
+    return "There's nothing to download"
   signal_updater("SIGHUP" if step == "download" else "SIGUSR1")
   wait_until_busy(device)
   return None

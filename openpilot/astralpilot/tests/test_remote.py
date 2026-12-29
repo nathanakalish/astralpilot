@@ -242,9 +242,10 @@ class TestLook(BridgeTest):
       self.addCleanup(patch.stop)
 
   def cameras(self) -> None:
-    """In place of camerad: the road is red, the wide one is blue"""
+    """In place of camerad: the road is red, the wide one is blue, and the cabin is dark"""
     server = VisionIpcServer("camerad")
-    streams = {VisionStreamType.VISION_STREAM_NARROW_ROAD: (76, 85, 255), VisionStreamType.VISION_STREAM_WIDE_ROAD: (29, 255, 107)}
+    streams = {VisionStreamType.VISION_STREAM_NARROW_ROAD: (76, 85, 255), VisionStreamType.VISION_STREAM_WIDE_ROAD: (29, 255, 107),
+               VisionStreamType.VISION_STREAM_CABIN: (0, 128, 128)}
     frames = {}
     for stream, (y, u, v) in streams.items():
       server.create_buffers(stream, 4, self.WIDTH, self.HEIGHT)
@@ -256,7 +257,7 @@ class TestLook(BridgeTest):
     def run():
       frame = 0
       while not stop.wait(0.005):
-        if self.params.get_bool("LookAround"):
+        if self.params.get_bool("LookAround") or not self.params.get_bool("IsOffroad"):
           for stream, data in frames.items():
             server.send(stream, data, frame, 0, 0)
           frame += 1
@@ -312,7 +313,26 @@ class TestLook(BridgeTest):
     self.params.put_bool("IsOffroad", False, block=True)
     self.until_done()
     assert not self.params.get_bool("LookAround")
-    assert self.look.start(self.device, {"camera": "road"}) == ONLY_OFF and self.look.thread is None
+
+  def test_in_a_drive(self):
+    """The cameras run anyway, so neither LookAround nor a limit for the battery"""
+    self.cameras()
+    self.params.put_bool("IsOffroad", False, block=True)
+    self.device = this_device(self.params)
+    self.look.looked = look.ALTOGETHER + 1
+    self.bridge.go_on = 3
+    with mock.patch.object(self.look, "problem", return_value=None) as problem:
+      assert self.look.start(self.device, {"camera": "wide"}) is None
+      while not self.bridge.pictures:
+        assert not self.params.get_bool("LookAround") and not self.params.get_bool("DisableDriverCameraIR")
+      self.until_done()
+      assert problem.call_args_list[0] == mock.call(True, wait=2)
+    assert [where for where, _ in self.bridge.pictures] == ["camera=wide"] * 3 and self.look.looked == look.ALTOGETHER + 1
+    self.bridge.go_on = 100
+    assert self.look.start(self.device, {"camera": "wide"}) is None
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.until_done()
+
 
   def test_no_pictures(self):
     with mock.patch.object(look, "START", 0.3):
@@ -354,7 +374,7 @@ class TestLook(BridgeTest):
   def test_it_gets_too_warm(self):
     self.cameras()
     self.look.start(self.device, {"camera": "road"})
-    with mock.patch.object(look, "CHECK", 0.05), mock.patch.object(self.look, "problem", return_value="This device is too warm right now"):
+    with mock.patch.object(look, "CHECK", 0.05), mock.patch.object(self.look, "problem", return_value="The device is too hot right now"):
       self.until_done()
 
   def test_enough_for_the_battery(self):
@@ -368,10 +388,41 @@ class TestLook(BridgeTest):
       assert self.look.start(self.device, {"camera": "road"}) is None
       self.until_done()
 
-  def test_never_the_cabin(self):
-    for camera in ("cabin", "driver", None):
-      assert self.look.start(self.device, {"camera": camera}) is not None and self.look.thread is None
-    assert set(look.CAMERAS.values()).isdisjoint({VisionStreamType.VISION_STREAM_CABIN})
+  def test_who_sees_the_cabin(self):
+    both, cabin = ["road", "wide"], ["road", "wide", "cabin"]
+    assert self.params.get("CabinView", return_default=True) == 0
+    for number, parked, driving in ((0, both, both), (look.WHILE_PARKED, cabin, both), (look.ALWAYS, cabin, cabin), (3, both, both), (-1, both, both)):
+      self.params.put("CabinView", number, block=True)
+      assert look.describe(self.params) == {"parked": parked, "driving": driving}
+      for off, cameras in ((True, parked), (False, driving)):
+        self.params.put_bool("IsOffroad", off, block=True)
+        with mock.patch.object(look.Look, "run"):
+          for camera in ("road", "wide", "cabin", "driver", None):
+            assert (self.look.start(this_device(self.params), {"camera": camera}) is None) == (camera in cameras), (number, off, camera)
+          self.look.thread = None
+
+  def test_the_cabin(self):
+    self.cameras()
+    self.params.put("CabinView", look.WHILE_PARKED, block=True)
+    self.look.start(self.device, {"camera": "road"})
+    self.wait_for("camera=road")
+    assert self.params.get_bool("DisableDriverCameraIR"), "no light for a look at the road"
+    self.look.start(self.device, {"camera": "cabin"})
+    self.wait_for("camera=cabin")
+    assert not self.params.get_bool("DisableDriverCameraIR") and self.color(self.bridge.pictures[-1][1])[1] == (0, 0, 0)
+    self.params.put("CabinView", 0, block=True)  # somebody in the car
+    self.until_done()
+    self.look.start(self.device, {"camera": "road"})
+    self.wait_for("camera=road")
+    self.look.stop()
+    self.until_done()
+    assert not self.params.get_bool("DisableDriverCameraIR")
+
+  def wait_for(self, where: str) -> None:
+    end = time.monotonic() + 20
+    while not self.bridge.pictures or self.bridge.pictures[-1][0] != where:
+      assert time.monotonic() < end, "waited too long"
+      threading.Event().wait(0.01)
 
   def test_the_cameras_run_for_it(self):
     CP = car.CarParams.new_message().as_reader()
@@ -390,7 +441,7 @@ class TestWhenNotToLook(OpenpilotTestCase):
   def test_heat_and_battery(self):
     device, pandas = (messaging.PubMaster([s]) for s in ("deviceState", "peripheralState"))
     for hot, volts, word in ((ThermalStatus.ok, 12.5, None), (ThermalStatus.ok, 0.0, None), (ThermalStatus.ok, 11.9, "battery"),
-                             (ThermalStatus.overheated, 12.5, "warm"), (ThermalStatus.critical, 12.5, "warm")):
+                             (ThermalStatus.overheated, 12.5, "hot"), (ThermalStatus.critical, 12.5, "hot")):
       stop = threading.Event()
 
       def say(hot=hot, volts=volts, stop=stop):
@@ -401,10 +452,12 @@ class TestWhenNotToLook(OpenpilotTestCase):
           pandas.send("peripheralState", p)
       thread = threading.Thread(target=say, daemon=True)
       thread.start()
-      problem = look.Look(Params(), mock.Mock()).problem(wait=2)
+      asked = look.Look(Params(), mock.Mock())
+      problem, driving = asked.problem(False, wait=2), asked.problem(True, wait=2)
       stop.set()
       thread.join()
       assert (problem is None) if word is None else (problem is not None and word in problem), (hot, volts, problem)
+      assert driving == (problem if word == "hot" else None), "the car charges its battery"
 
 
 class FakeManager:
@@ -509,7 +562,7 @@ class TestWifi(OpenpilotTestCase):
 
   def test_a_wrong_password(self):
     now = self.join("Garage", "open says me")
-    assert now["problem"] == "The password for Garage is wrong"
+    assert now["problem"] == "Wrong password for Garage"
     assert self.network("Home")["connected"] and not self.network("Garage")["saved"]
 
   def test_a_network_without_a_way_to_the_bridge(self):
@@ -534,7 +587,7 @@ class TestWifi(OpenpilotTestCase):
     self.join("Garage", "opensesame")
     manager = FakeManager.latest
     manager.right["Home"] = "a new one"
-    assert self.join("Home")["problem"] == "The password for Home is wrong" and self.network("Garage")["connected"] and self.network("Home")["saved"]
+    assert self.join("Home")["problem"] == "Wrong password for Home" and self.network("Garage")["connected"] and self.network("Home")["saved"]
     assert self.join("Home", "a new one")["problem"] is None and manager.saved["Home"] == "a new one"
 
   def test_a_typo_for_a_saved_one(self):
@@ -550,7 +603,7 @@ class TestWifi(OpenpilotTestCase):
 
   def test_something_breaks(self):
     with mock.patch.object(FakeManager, "connect_to_network", side_effect=OSError("no")):
-      assert self.join("Garage", "opensesame")["problem"] == "Garage couldn't be joined"
+      assert self.join("Garage", "opensesame")["problem"] == "Couldn't connect to Garage"
     assert self.network("Home")["connected"] and self.wifi.joining is None
 
   def test_a_saved_one_that_leads_nowhere_stays_saved(self):

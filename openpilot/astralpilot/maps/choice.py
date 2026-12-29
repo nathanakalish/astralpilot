@@ -87,7 +87,7 @@ def change(params: Params, values: dict) -> str | None:
   known = {r for c, part in state.get("countries", {}).items() for r in (c, *part["sizes"])}
   if set(values) - {"regions", "cellular"} or not isinstance(regions, list) or not all(isinstance(r, str) and r in known for r in regions) or \
      not isinstance(cellular, bool):
-    return "This device doesn't know that map"
+    return "The device doesn't recognize that map"
   # they load in the order in which they were chosen, and leave to use cellular holds for the others when one is taken off
   only_less = set(regions) < set(before)
   choose(params, [*(r for r in before if r in regions), *regions], None if only_less and not cellular else cellular)

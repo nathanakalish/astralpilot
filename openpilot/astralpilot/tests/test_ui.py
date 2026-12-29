@@ -14,6 +14,7 @@ from openpilot.common.test import OpenpilotTestCase
 
 os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
+from openpilot.astralpilot import connection
 from openpilot.astralpilot.bridge import settings as bridge_settings
 from openpilot.astralpilot.maps.choice import chosen_regions
 from openpilot.astralpilot.maps.files import CANADA, USA
@@ -35,7 +36,7 @@ from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.widgets import button
 from openpilot.selfdrive.ui.ui_state import UIStatus, device, ui_state
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import MousePos, gui_app
 from openpilot.system.ui.spinner import Spinner
 
 GREEN_FREE = 40  # how much more green than blue a theme's color may have
@@ -196,7 +197,7 @@ class TestScreens(OpenpilotTestCase):
     look("not paired", True, False)
     params.put("BridgeState", {"state": "on", "files": 0, "bytes": 0, "seen": 0}, block=True)
     look("not paired", True, False)  # left over from a pairing that is gone
-    for name, words in (("refused", "no longer works"), ("not_found", "same network"), ("removed", "removed in the bridge")):
+    for name, words in (("refused", "has expired"), ("not_found", "same network"), ("removed", "removed from the bridge")):
       params.put("BridgeState", {"state": name}, block=True)
       assert words in look("removed" if name == "removed" else "pairing failed", True, False)
 
@@ -207,19 +208,19 @@ class TestScreens(OpenpilotTestCase):
     params.remove("BridgeState")
     look("connecting", False, True)
     params.put("BridgeState", {"state": "on", "files": 0, "bytes": 0, "seen": 0}, block=True)
-    assert look("has all drives", False, True) == "Your bridge has all drives."
+    assert look("up to date", False, True) == "Your bridge has every drive."
     params.put("BridgeState", {"state": "on", "files": 14, "bytes": 183_500_800, "seen": 0}, block=True)
     assert look("184 MB to go", False, True) == "14 files to go, 184 MB."
     params.put_bool("NetworkMetered", True, block=True)
-    assert "isn't metered" in look("184 MB to go", False, True)
+    assert "unmetered" in look("184 MB to go", False, True)
     params.put("BridgeState", {"state": "unreachable", "seen": time.time_ns() // 10**9 - 3 * 3600}, block=True)
-    assert "Last contact 3 hours ago." in look("out of reach", False, True)
+    assert "Last contact 3 hours ago." in look("can't connect", False, True)
     params.put("BridgeState", {"state": "unreachable"}, block=True)
-    look("out of reach", False, True)
+    look("can't connect", False, True)
     params.put("BridgeState", {"state": "unreachable", "seen": time.time_ns() // 10**9 + 10_000}, block=True)
-    assert "Last contact" not in look("out of reach", False, True)  # this device's clock is behind
+    assert "Last contact" not in look("can't connect", False, True)  # this device's clock is behind
     params.put("BridgeState", {"state": "full", "files": 1, "bytes": 10**6}, block=True)
-    assert "no space" in look("bridge is full", False, True)
+    assert "out of space" in look("bridge is full", False, True)
     params.put("BridgeState", {"state": "pairing"}, block=True)
     look("connecting", False, True)
     page._on_unpair()
@@ -275,6 +276,33 @@ class TestScreens(OpenpilotTestCase):
     page._set_sign("always")
     assert state.speed_limit_sign == speed_limit.ALWAYS
 
+  def test_the_connection_to_comma(self):
+    settings, network = SettingsLayout(), NetworkLayout()
+    toggle, names = network._comma_toggle, lambda layout: {getattr(w, "text", "") for w in layout._scroller.items if w.is_visible}
+    for on in (True, False, True):
+      if toggle._checked != on:
+        toggle._handle_mouse_release(MousePos(0, 0))
+      if toggle._work is not None:
+        toggle._work.join()
+      toggle.refresh()
+      state.update(ui_state.params)
+      assert toggle._checked == on == connection.is_on(ui_state.params) and toggle._work is None
+      assert ("firehose" in names(settings)) == on and ("driver\ncamera preview" in names(settings._device_panel))
+      assert settings._device_panel._pairing_button.is_visible == on
+      self.draw(network)
+      self.draw(settings)
+
+  def test_who_sees_the_cabin(self):
+    page = NetworkLayout()._bridge_layout
+    for number, name in ((2, "always"), (1, "while parked"), (9, "off"), (0, "off")):
+      ui_state.params.put("CabinView", number, block=True)
+      page.show_event()
+      assert page._cabin.value == name
+    page._set_cabin("always")
+    while ui_state.params.get("CabinView") != 2:
+      pass
+    self.draw(page)
+
   def test_lane_colors(self):
     model = ModelRenderer()
     model._visible = 1.0
@@ -299,7 +327,7 @@ class TestScreens(OpenpilotTestCase):
     assert params.get_bool("MapList") and page._info.value == "Loading the list..." and not page._countries, "opening the page fetches the list"
     params.put("MapState", {"regions": [], "countries": {}, "trouble": "offline"}, block=True)
     page._refresh()
-    assert "needs a connection" in page._info.value
+    assert "Connect to the internet" in page._info.value
 
     countries = {USA: {"size": 400_000_000, "sizes": {"iowa": 8_000_000, "new-york": 20_000_000}}, CANADA: {"size": 57_000_000, "sizes": {"yukon": 1_000_000}}}
 
@@ -312,7 +340,7 @@ class TestScreens(OpenpilotTestCase):
       self.draw(button)
       return page._info.value
 
-    assert "Choose more" in look() and button.value == "around the car" and list(page._countries) == [USA, CANADA]
+    assert "Download more" in look() and button.value == "around the car" and list(page._countries) == [USA, CANADA]
     (usa, states), (canada, provinces) = page._countries.values()
     toggles = states.toggles
     assert (usa.text, usa.value, canada.text, canada.value) == ("USA", "400 MB", "canada", "57 MB")
@@ -329,17 +357,17 @@ class TestScreens(OpenpilotTestCase):
     assert not provinces.toggles["yukon"]._checked and provinces.toggles["yukon"].enabled and usa.value == "all of it"
     page._toggle(USA, False)
     assert not toggles["iowa"]._checked and toggles["iowa"].enabled
-    assert "5 MB of 20 MB" in look(size=20_000_000, here=5_000_000) and button.value == "25% loaded" and not page._cellular.enabled
-    assert "waits for Wi-Fi" in look(size=20_000_000, here=5_000_000, metered=True) and button.value == "waits for wi-fi"
+    assert "5 MB of 20 MB" in look(size=20_000_000, here=5_000_000) and button.value == "25% downloaded" and not page._cellular.enabled
+    assert "Waiting for Wi-Fi" in look(size=20_000_000, here=5_000_000, metered=True) and button.value == "waiting for wi-fi"
     assert page._cellular.enabled and page._cellular.value == "15 MB to go"
     page._use_cellular()
     params.put_bool("MapsOverCellular", True, block=True)
-    assert "Loading" in look(size=20_000_000, here=5_000_000, metered=True) and not page._cellular.enabled
+    assert "Downloading" in look(size=20_000_000, here=5_000_000, metered=True) and not page._cellular.enabled
     page._toggle("iowa", True)
     assert not params.get_bool("MapsOverCellular"), "that was for new york, not for whatever comes next"
-    for trouble, words in (("full", "No space"), ("offline", "Waits for a connection"), ("failed", "Waits for a connection")):
+    for trouble, words in (("full", "Out of space"), ("offline", "Waiting for a connection"), ("failed", "Waiting for a connection")):
       assert words in look(size=28_000_000, here=5_000_000, trouble=trouble)
-    assert "All of it is here" in look(size=28_000_000, here=28_000_000) and button.value == "2 regions" == usa.value
+    assert "Downloaded, 28 MB." == look(size=28_000_000, here=28_000_000) and button.value == "2 regions" == usa.value
     page._toggle(USA, True)
     look(size=400_000_000, here=400_000_000)
     assert button.value == "all of the usa"

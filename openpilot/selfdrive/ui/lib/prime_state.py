@@ -4,6 +4,7 @@ import requests
 import threading
 import time
 
+from openpilot.astralpilot import connection
 from openpilot.common.api import Api, api_get
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
@@ -46,7 +47,7 @@ class PrimeState:
     self._commacare = False
     self._onroad_fetch_window_start = float('-inf')
 
-    set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
+    set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED and connection.is_on(self._params))
 
     self._running = False
     self._thread = None
@@ -121,7 +122,7 @@ class PrimeState:
         self.prime_type = prime_type
         self._params.put("PrimeType", int(prime_type))
         cloudlog.info(f"Prime type updated to {prime_type}")
-        set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
+        set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED and connection.is_on(self._params))
 
   def set_provider(self, provider: Provider | None, email: str | None):
     with self._lock:
@@ -164,7 +165,7 @@ class PrimeState:
     while self._running:
       # without comma power the device is only on while onroad, so also check after the device panel is shown
       in_onroad_fetch_window = time.monotonic() - self._onroad_fetch_window_start < self.ONROAD_FETCH_WINDOW
-      if device._awake and (not ui_state.started or in_onroad_fetch_window):
+      if device._awake and (not ui_state.started or in_onroad_fetch_window) and connection.is_on(self._params):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 

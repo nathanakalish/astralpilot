@@ -32,11 +32,11 @@ def summary(state: dict, regions: list[str], cellular: bool) -> str:
     case "all":
       return named(state, regions)
     case "loading":
-      return f"{100 * state['here'] // max(state['size'], 1)}% loaded"
+      return f"{100 * state['here'] // max(state['size'], 1)}% downloaded"
     case "cellular":
-      return "waits for wi-fi"
+      return "waiting for wi-fi"
     case "full":
-      return "no space left"
+      return "out of space"
     case _:
       return "no connection"
 
@@ -44,21 +44,21 @@ def summary(state: dict, regions: list[str], cellular: bool) -> str:
 def details(state: dict, regions: list[str], cellular: bool, trouble: str = "") -> str:
   """trouble: why there is no state"""
   if not state:
-    return "The list of maps needs a connection." if trouble else "Loading the list..."
+    return "Connect to the internet to see the list of maps." if trouble else "Loading the list..."
   if not regions:
-    return "Choose more to load before a long drive."
+    return "Download more before a long drive."
   loaded = f"{amount(state['here'])} of {amount(state['size'])}"
   match what_goes_on(state, cellular):
     case "all":
-      return f"All of it is here, {amount(state['size'])}."
+      return f"Downloaded, {amount(state['size'])}."
     case "loading":
-      return f"Loading: {loaded}."
+      return f"Downloading: {loaded}."
     case "cellular":
-      return f"{loaded}. The rest waits for Wi-Fi."
+      return f"{loaded}. Waiting for Wi-Fi for the rest."
     case "full":
-      return f"{loaded}. No space left."
+      return f"{loaded}. Out of space."
     case _:
-      return f"{loaded}. Waits for a connection."
+      return f"{loaded}. Waiting for a connection."
 
 
 class RegionToggle(BigToggle):

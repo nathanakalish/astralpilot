@@ -17,7 +17,7 @@
     "severity": 1
   },
   "Offroad_UpdateUndone": {
-    "text": "Update undone. %1 didn't start, so the version before is back until there is a newer one.",
+    "text": "Update undone. %1 didn't start, so the previous version is back until a newer one is available.",
     "severity": 0
   },
   "Offroad_ChestnutBranch": {

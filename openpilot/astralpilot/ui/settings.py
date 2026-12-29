@@ -18,18 +18,18 @@ class AstralpilotLayout(NavScroller):
   def __init__(self):
     super().__init__()
     self._theme = BigMultiToggle("theme", THEME_NAMES, select_callback=self._set_theme,
-                                 description="Pleiades: a star cluster behind the home screen, and its color in place of green while driving.\n" +
+                                 description="Pleiades adds a star cluster to the home screen and replaces green with its own color while driving.\n" +
                                              "Orange and red mean the same in both.")
-    self._color_road = BigParamControl("road in color", "RoadViewColor", description="Keep the camera picture in color while Astralpilot drives.")
+    self._color_road = BigParamControl("road in color", "RoadViewColor", description="Keep the camera view in color while Astralpilot is driving.")
     self._path_colors = BigParamControl("path colors", "PathColors",
-                                        description="Amber where Astralpilot means to slow down, and red while it brakes hard or for a stop.")
+                                        description="Amber when Astralpilot plans to slow down, red when it brakes hard or for a stop.")
     self._path_colors.set_visible(lambda: ui_state.has_longitudinal_control)
     self._sign = BigMultiToggle("speed limit sign", SIGN_NAMES, select_callback=self._set_sign,
-                                description="The speed limit of the road you are on, from OpenStreetMap. In the USA and Canada only.\n" +
-                                            "The map of your area is downloaded, a few megabytes a month.")
+                                description="Show the speed limit of the road you're on, from OpenStreetMap. USA and Canada only.\n" +
+                                            "Downloads the map for your area, a few megabytes a month.")
     self._street = BigParamControl("street name", "StreetName",
-                                   description="The name of the street for a moment when it changes, from OpenStreetMap. In the USA and Canada only.\n" +
-                                               "The map of your area is downloaded, a few megabytes a month.")
+                                   description="Briefly show the street name when it changes, from OpenStreetMap. USA and Canada only.\n" +
+                                               "Downloads the map for your area, a few megabytes a month.")
     self._scroller.add_widgets([self._theme, self._color_road, self._path_colors, self._sign, self._street, MapsButton()])
 
   def _set_theme(self, name: str):

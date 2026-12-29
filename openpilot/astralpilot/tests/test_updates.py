@@ -354,7 +354,7 @@ class TestUndone(OpenpilotTestCase):
     before = {"version": "0.1", "branch": "dev", "commit": "abcdef0"}
     device = this_device(self.params)
     assert software.describe(device)["before"] is None and software.describe(device)["undone"] is None
-    assert do(device, "go_back", {}) == "There is no version to go back to"
+    assert do(device, "go_back", {}) == "There's no previous version to go back to"
     with mock.patch.object(updates, "version_before", return_value=before), mock.patch.object(updates, "go_back") as go_back:
       assert software.describe(device)["before"] == before
       assert do(device, "go_back", {}) is None

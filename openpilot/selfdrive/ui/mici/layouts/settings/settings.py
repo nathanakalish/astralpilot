@@ -1,3 +1,4 @@
+from openpilot.astralpilot.ui.state import state as own_state
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
@@ -43,6 +44,7 @@ class SettingsLayout(NavScroller):
     firehose_panel = FirehoseLayout()
     firehose_btn = SettingsBigButton("firehose", "", gui_app.texture("icons_mici/settings/firehose.png", 52, 62))
     firehose_btn.set_click_callback(lambda: gui_app.push_widget(firehose_panel))
+    firehose_btn.set_visible(lambda: own_state.comma_connection)
 
     self._scroller.add_widgets([
       driving_btn,

@@ -80,21 +80,22 @@ def fits_this_car() -> bool:
   return ui_state.CP is not None and is_ours(ui_state.CP)
 
 
-def steering_settings() -> dict[str, BigParamControl]:
+def driving_settings() -> dict[str, BigParamControl]:
   """by param, for the driving page"""
   apart = BigParamControl("steering without cruise", "SteeringWithoutCruise",
-                          description="Keep steering after you brake. The main switch turns it on and off.\n" +
-                                      "Tap the wheel on the comma to switch only the steering, also with cruise on.")
+                          description="Keep steering after you brake. Turn it on or off with the main cruise switch.\n" +
+                                      "Tap the wheel on the comma to turn only the steering on or off, even with cruise on.")
   blinker = BigParamControl("pause steering with the blinker", "BlinkerPausesSteering",
-                            description="Let go of the wheel while one blinker is on under 25 mph (40 km/h).")
+                            description="Stop steering while a turn signal is on below 25 mph (40 km/h).")
   centering = BigParamControl("lane centering", "LaneCentering",
-                              description="Keep to the middle of the lane, and off its lines.\nOff, the driving model picks its own place in the lane.")
+                              description="Stay centered in the lane and away from the lines.\nWhen off, the driving model picks its own position in the lane.")
   speedometer = BigParamControl("match the speedometer", "MatchSpeedometer",
-                                description="Drive the set speed by your car's own speedometer, which may show a little less than Astralpilot measures.\n" +
-                                            "The speed on the comma is the speedometer's too.")
+                                description="Match the set speed to your car's speedometer, which may read slightly lower than Astralpilot does.\n" +
+                                            "The speed shown on the comma matches it too.")
   speedometer.set_visible(lambda: fits_this_car() and ui_state.has_longitudinal_control)
   # the panda and card learn it at the start. A restart of them in the middle of a drive would leave the car with a cruise fault until the next one
   apart.set_enabled(ui_state.is_offroad)
   for control in (centering, apart, blinker):
     control.set_visible(fits_this_car)
-  return {"LaneCentering": centering, "SteeringWithoutCruise": apart, "BlinkerPausesSteering": blinker, "MatchSpeedometer": speedometer}
+  quiet = BigParamControl("quiet mode", "QuietMode", description="No chimes when Astralpilot engages or disengages.\nWarnings stay at full volume.")
+  return {"LaneCentering": centering, "SteeringWithoutCruise": apart, "BlinkerPausesSteering": blinker, "MatchSpeedometer": speedometer, "QuietMode": quiet}
