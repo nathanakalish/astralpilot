@@ -31,11 +31,14 @@ def this_device(params: Params) -> Device:
     return Device(params, False)
   CP = messaging.log_from_bytes(data, car.CarParams)
   controls_speed = params.get_bool("AlphaLongitudinalEnabled") if CP.alphaLongitudinalAvailable else CP.openpilotLongitudinalControl
-  return Device(params, controls_speed, CP.alphaLongitudinalAvailable, is_ours(CP))
+  recognized = CP.brand != "mock"  # comma's word for none
+  return Device(params, controls_speed, CP.alphaLongitudinalAvailable, is_ours(CP), CP.brand if recognized else "", CP.carFingerprint if recognized else "")
 
 
 def state(device: Device, network: Network) -> dict:
-  return {"settings": settings.describe(device), "software": software.describe(device), "network": network(), "maps": choice.describe(device.params)}
+  car = {"brand": device.brand, "model": device.model} if device.brand else None
+  return {"settings": settings.describe(device), "software": software.describe(device), "network": network(), "car": car,
+          "maps": choice.describe(device.params)}
 
 
 def do(device: Device, what: str, values: dict) -> str | None:

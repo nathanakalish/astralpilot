@@ -731,3 +731,14 @@ class TestRequests(BridgeTest):
 
   def test_numbers(self):
     assert live.number(math.nan, 1) is None and live.number(math.inf, 1) is None and live.number(1.26, 1) == 1.3
+
+
+class TestCar(BridgeTest):
+  def test_what_it_recognized(self):
+    """So a bridge knows what else this car's owner may want, such as the car maker's own service"""
+    for brand, model, told in (("subaru", "SUBARU_IMPREZA_2020", {"brand": "subaru", "model": "SUBARU_IMPREZA_2020"}), ("mock", "MOCK", None)):
+      CP = car.CarParams.new_message(brand=brand, carFingerprint=model)
+      self.params.put("CarParamsPersistent", CP.to_bytes(), block=True)
+      assert requests.state(this_device(self.params), mock.Mock(return_value=None))["car"] == told
+    self.params.remove("CarParamsPersistent")
+    assert requests.state(this_device(self.params), mock.Mock(return_value=None))["car"] is None

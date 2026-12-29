@@ -20,6 +20,8 @@ class Device:
   controls_speed: bool  # openpilot does, on this car
   could_control_speed: bool = False  # with comma's switch for it
   own_driving: bool = False  # a car openpilot/astralpilot/driving is made for
+  brand: str = ""  # of the car it recognized
+  model: str = ""
 
   @property
   def full_prime(self) -> bool:
