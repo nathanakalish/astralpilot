@@ -230,7 +230,7 @@ class TestLive(BridgeTest):
 
 
 class TestLook(BridgeTest):
-  WIDTH, HEIGHT = 2688, 1520
+  WIDTH, HEIGHT = 1344, 760  # as on a comma four
 
   def setup_method(self):
     self.prepare()
@@ -281,7 +281,7 @@ class TestLook(BridgeTest):
     assert self.look.start(self.device, {"camera": "road"}) is None
     self.until_done()
     assert [where for where, _ in self.bridge.pictures] == ["camera=road"] * 3
-    assert self.color(self.bridge.pictures[0][1]) == ((self.WIDTH // 2, self.HEIGHT // 2), (4, 0, 0))
+    assert self.color(self.bridge.pictures[0][1]) == ((self.WIDTH, self.HEIGHT), (4, 0, 0))
     assert not self.params.get_bool("LookAround")
     self.network(NetworkType.cell4G, metered=True)
     self.look.metered.type = None
@@ -289,7 +289,7 @@ class TestLook(BridgeTest):
     assert self.look.start(self.device, {"camera": "wide"}) is None
     self.until_done()
     where, jpeg = self.bridge.pictures[-1]
-    assert where == "camera=wide" and self.color(jpeg) == ((self.WIDTH // 4, self.HEIGHT // 4), (0, 0, 4)), "smaller where it costs"
+    assert where == "camera=wide" and self.color(jpeg) == ((self.WIDTH // 2, self.HEIGHT // 2), (0, 0, 4)), "smaller where it costs"
 
   def test_the_other_camera(self):
     self.cameras()

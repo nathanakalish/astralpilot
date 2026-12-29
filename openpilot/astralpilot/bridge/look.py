@@ -17,6 +17,7 @@ from openpilot.astralpilot.bridge.settings import ONLY_OFF, Device
 from openpilot.astralpilot.metering import Metering
 from openpilot.cereal import log, messaging
 from openpilot.cereal.visionipc import VisionStreamType
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
@@ -29,11 +30,13 @@ START = 20.0  # s for the cameras to give a picture
 SETTLE = 40  # frames until the exposure is right
 FAILURES = 3  # in a row that the bridge doesn't take
 LOW_BATTERY = 12.0  # V. At 11.8 the device switches itself off
-ThermalStatus = log.DeviceState.ThermalStatus
+ThermalStatus, NetworkType = log.DeviceState.ThermalStatus, log.DeviceState.NetworkType
 
 
 def shrink(plane: np.ndarray, by: int) -> np.ndarray:
   """The mean of each square of by times by"""
+  if by == 1:
+    return plane
   height, width = plane.shape[0] // by * by, plane.shape[1] // by * by
   total = np.zeros((height // by, width // by), dtype=np.uint16)
   for row in range(by):  # five times as fast on the device as one sum over all of it
@@ -43,12 +46,13 @@ def shrink(plane: np.ndarray, by: int) -> np.ndarray:
 
 
 def to_jpeg(buf: Any, by: int, quality: int) -> bytes:
-  """buf: NV12, as the cameras give it. by: 2 or more, for a picture with that much less of each side"""
+  """buf: NV12, as the cameras give it. by: 1 or an even number, for a picture with that much less of each side"""
   from PIL import Image
   data = np.frombuffer(buf.data, dtype=np.uint8)
   y = data[:buf.uv_offset].reshape(-1, buf.stride)[:buf.height, :buf.width]
   uv = data[buf.uv_offset:buf.uv_offset + buf.stride * (buf.height // 2)].reshape(-1, buf.stride)[:, :buf.width]
-  planes = [shrink(y, by), *(shrink(uv[:, i::2], by // 2) for i in (0, 1))]
+  colors = [uv[:, i::2] for i in (0, 1)]  # half as many each way
+  planes = [shrink(y, by), *(c.repeat(2, axis=0).repeat(2, axis=1) if by == 1 else shrink(c, by // 2) for c in colors)]
   height, width = (min(p.shape[i] for p in planes) for i in (0, 1))
   out = io.BytesIO()
   Image.merge("YCbCr", [Image.fromarray(p[:height, :width]) for p in planes]).save(out, "JPEG", quality=quality)
@@ -61,6 +65,10 @@ def finish(params: Params) -> None:
     if thread.name == NAME:
       thread.join(SOON + 1)
   params.put_bool("LookAround", False, block=True)
+
+
+def on_wifi() -> bool:
+  return HARDWARE.get_network_type() in (NetworkType.wifi, NetworkType.ethernet)
 
 
 class Look:
@@ -154,7 +162,8 @@ class Look:
         continue
       started = began
       try:
-        go_on = bridge.picture(camera, to_jpeg(buf, 4 if metered else 2, 60 if metered else 75))
+        # all of it is 100 KB, too much for a cellular connection that has to give it every second
+        go_on = bridge.picture(camera, to_jpeg(buf, 1 if on_wifi() and not metered else 2, 60 if metered else 75))
         failures = 0
       except Unreachable:
         go_on, failures = True, failures + 1
