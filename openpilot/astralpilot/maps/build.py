@@ -16,6 +16,7 @@ import datetime
 import hashlib
 import json
 import re
+import statistics
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -230,7 +231,8 @@ def main() -> None:
       print(name, len(square.kinds), "roads", len(square.points), "points", len(square.names), "names", round(len(data) / 1e6, 2), "MB", flush=True)
   release = datetime.datetime.now(datetime.UTC).strftime("maps-%Y-%m-%d-%H%M")  # where the squares go: see files.py
   in_usa = {n for names in regions[0].values() for n in names}
-  about = {"license": LICENSE, "version": VERSION, "release": release, "date": min(dates),
+  about = {"license": LICENSE, "version": VERSION, "release": release,
+           "date": statistics.mode(dates),  # there may be an extract that nobody has made anew for weeks
            "regions": regions[0], "squares": {n: file for n, file in index.items() if n in in_usa}}
   if regions[1]:  # apart, with the squares that aren't there yet. Versions that only know the USA look no further
     about["canada"] = {"regions": regions[1], "squares": {n: file for n, file in index.items() if n not in in_usa}}

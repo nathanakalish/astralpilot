@@ -853,7 +853,9 @@ class TestBuild(OpenpilotTestCase):
                          ("canada/ontario.osm", {**border, 30: ((5, 6), {"maxspeed": "25"}), 31: ((1, 4), {"maxspeed": "80"})})):
         (Path(folder) / path).parent.mkdir()
         (Path(folder) / path).write_text(extract(ways))
-      with mock.patch("sys.argv", ["build", str(out), str(Path(folder) / "us/ohio.osm"), str(Path(folder) / "canada/ontario.osm")]):
+      dates, read = iter(("2026-12-01", "2027-01-02", "2027-01-02")), build.read
+      with mock.patch("sys.argv", ["build", str(out), *(str(Path(folder) / p) for p in ("canada/ontario.osm", "us/ohio.osm", "us/ohio.osm"))]), \
+           mock.patch.object(build, "read", lambda *a: (read(*a)[0], next(dates))):
         build.main()
       squares = {p.stem: Square.load(p.read_bytes()) for p in out.glob("*.npz")}
       assert set(squares) == {"N38W102", "N40W102", "N42W102"}
@@ -862,6 +864,7 @@ class TestBuild(OpenpilotTestCase):
       assert squares["N42W102"].limits.tolist() == [[KMH + 25] * 2] and squares["N38W102"].limits.tolist() == [[0, 0]]
       whole = json.loads((out / "index.json").read_text())
       assert whole["regions"] == {"ohio": ["N38W102", "N40W102"]} and set(whole["squares"]) == {"N38W102", "N40W102"}, "for versions that only know the USA"
+      assert whole["date"] == "2027-01-02", "that of most of them, not of the one that is old"
       assert whole["canada"]["regions"] == {"ontario": ["N40W102", "N42W102"]} and set(whole["canada"]["squares"]) == {"N42W102"}
       index = Index.read((out / "index.json").read_bytes())
       assert set(index.squares) == set(squares) and index.of([CANADA]) == ["N40W102", "N42W102"] and index.of([USA]) == ["N38W102", "N40W102"]
