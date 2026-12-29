@@ -108,7 +108,7 @@ class TestDamping(OpenpilotTestCase):
   """Less of what the wheel already does"""
 
   def weave(self, v=30.0, period=3.0, size=0.3, bend=0.0, seconds=12.0, m=None, allowed=True) -> tuple[LaneCenter, np.ndarray]:
-    """The wheel goes to and fro by size m/s^2: that, and what comes off for it"""
+    """The wheel goes back and forth by size m/s^2: that, and what comes off for it"""
     lc, out = LaneCenter(DT), []
     for i in range(round(seconds / DT)):
       turn = size * np.sin(2 * np.pi * i * DT / period)
