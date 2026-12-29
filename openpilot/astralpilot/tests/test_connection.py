@@ -140,14 +140,14 @@ class TestQuietMode(OpenpilotTestCase):
     self.params, self.now = Params(), 0.0
     self.quiet = Quiet(self.params, lambda: self.now)
 
-  def hear(self, *alerts: tuple[str, int], brake: float | None = None, seconds: float = 1.0) -> list[tuple[float, int]]:
-    """Each alert for 0.2 s, as openpilot gives them, one after the other. What is played, and from when. brake: from then on"""
+  def hear(self, *alerts: tuple[str, int], brake: float | None = None, main_off: float = 99.0, seconds: float = 1.0) -> list[tuple[float, int]]:
+    """Each alert for 0.2 s, as openpilot gives them, one after the other. What is played, and from when. brake, main_off: from then on"""
     heard: list[tuple[float, int]] = []
     for step in range(round(seconds / 0.05)):
       at = self.now = round(step * 0.05, 2)
       name, sound = alerts[step // 4] if step // 4 < len(alerts) else ("", AudibleAlert.none)
-      sm = {"selfdriveState": NS(alertType=name, alertSound=NS(raw=sound)), "carState": NS(brakePressed=brake is not None and at >= brake - 1e-6)}
-      played = self.quiet.sound(sm)
+      CS = NS(brakePressed=brake is not None and at >= brake - 1e-6, cruiseState=NS(available=at < main_off - 1e-6))
+      played = self.quiet.sound({"selfdriveState": NS(alertType=name, alertSound=NS(raw=sound)), "carState": CS})
       if played != (heard[-1][1] if heard else AudibleAlert.none):
         heard.append((round(at, 2), played))
     return heard
@@ -162,12 +162,12 @@ class TestQuietMode(OpenpilotTestCase):
     assert {name for name, h in heard.items() if not h} == {"pcmEnable/enable", "buttonEnable/enable", "buttonCancel/userDisable", "parkBrake/userDisable",
                                                             "pedalPressed/userDisable", "steerDisengage/userDisable"}
     late = {name for name, h in heard.items() if h and h[0] == (quiet.WAIT, AudibleAlert.disengage)}
-    assert late == {"pcmDisable/userDisable", "wrongCarMode/userDisable", "wrongCruiseMode/userDisable"}
+    assert late == {"pcmDisable/userDisable", "wrongCruiseMode/userDisable"}
     assert all(heard[name][0] == (0.0, sound) for name, sound in alerts if heard[name] and name not in late), "warnings, and what doesn't work"
 
   def test_ours(self):
     self.params.put_bool("QuietMode", True, block=True)
-    for name, heard in (("SteeringStarts", []), ("SteeringEnds", []), ("SteeringOff", [0.0]), ("SteeringEndsWithMain", [quiet.WAIT])):
+    for name, heard in (("SteeringStarts", []), ("SteeringEnds", []), ("SteeringOff", [0.0]), ("SteeringEndsWithMain", [0.0])):
       assert [at for at, sound in self.hear((f"astralpilot{name}", AudibleAlert.disengage)) if sound] == heard, name
 
   def test_the_car_ends_it(self):
@@ -178,5 +178,11 @@ class TestQuietMode(OpenpilotTestCase):
     for brake in (0.0, 0.05, 0.2, 0.35):
       assert self.hear(ends, brake=brake) == [], brake
     assert self.hear(ends, brake=0.5)[0] == (0.4, AudibleAlert.disengage)
+    assert self.hear(ends, brake=0.05, main_off=0.0)[0] == (0.0, AudibleAlert.disengage), "the steering ends as well"
+    prompt = ("driverDistracted2/permanent", AudibleAlert.promptDistracted)
+    assert self.hear(ends, prompt) == [(0.2, AudibleAlert.promptDistracted), (0.4, AudibleAlert.none), (0.75, AudibleAlert.disengage)]
+    assert self.hear(ends, prompt, brake=0.3) == [(0.2, AudibleAlert.promptDistracted), (0.4, AudibleAlert.none)]
+    main = ("astralpilotSteeringEndsWithMain", AudibleAlert.disengage)
+    assert self.hear(("", AudibleAlert.none), main, brake=0.0) == [(0.2, AudibleAlert.disengage), (0.4, AudibleAlert.none)]
     assert self.hear(ends, ("buttonEnable/enable", AudibleAlert.engage)) == [], "on again"
     assert self.hear(ends, ("fcw/permanent", AudibleAlert.warningSoft)) == [(0.2, AudibleAlert.warningSoft), (0.4, AudibleAlert.none)]
