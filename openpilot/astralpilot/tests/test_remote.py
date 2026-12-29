@@ -703,7 +703,7 @@ class TestRequests(BridgeTest):
       connect(manager, name, password)
     with mock.patch.object(FakeManager, "try_password", later):
       self.ask("wifi_join", name="Garage", password="opensesame")
-      self.until(lambda: self.bridge.states[-1]["wifi"]["joining"] is None)
+      self.until(lambda: any(n["name"] == "Garage" and n["connected"] for n in self.bridge.states[-1]["wifi"]["networks"]))
     assert self.ask("wifi_look") is None
 
   def test_the_bridge_is_away(self):
