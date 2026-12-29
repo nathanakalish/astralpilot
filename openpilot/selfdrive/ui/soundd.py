@@ -4,8 +4,8 @@ import time
 import wave
 
 
-from openpilot.astralpilot import quiet
 from openpilot.astralpilot.driving import is_engaged, selfdrive_timeout
+from openpilot.astralpilot.quiet import Quiet
 from openpilot.cereal import log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -80,7 +80,7 @@ def check_selfdrive_timeout_alert(sm):
 class Soundd:
   def __init__(self):
     self.load_sounds()
-    self.params = Params()
+    self.quiet = Quiet(Params())
 
     self.current_alert = AudibleAlert.none
     self.current_sound = AudibleAlert.none
@@ -163,7 +163,7 @@ class Soundd:
 
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState']:
-      new_alert = quiet.sound(sm['selfdriveState'], self.params)
+      new_alert = self.quiet.sound(sm)
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediateSystem)
@@ -188,7 +188,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'astralpilotState'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'astralpilotState', 'carState'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)

@@ -15,6 +15,7 @@ KEY = "CommaConnection"
 PROCESSES = ("manage_athenad", "uploader")
 # as in comma's uploader and athenad: what has this is sent already
 SENT, FILE_SENT, LOG_SENT = "user.upload", b"1", (2**31 - 1).to_bytes(4, "little")
+STAYS = "user.astralpilot.stays"  # what comma can't ask for either
 WAITING = ("AthenadUploadQueue", "AthenadRecentlyViewedRoutes")  # what comma has asked for before
 
 
@@ -28,8 +29,16 @@ def keep_what_is_here(params: Params) -> None:
       for name in files:
         with contextlib.suppress(OSError):  # the deleter may be faster
           os.setxattr(os.path.join(folder, name), SENT, mark)
+          os.setxattr(os.path.join(folder, name), STAYS, b"1")
   for key in WAITING:
     params.remove(key)
+
+
+def stays(path: str) -> bool:
+  try:
+    return os.getxattr(path, STAYS) == b"1"
+  except OSError:
+    return False
 
 
 def switch(params: Params, on: bool) -> None:

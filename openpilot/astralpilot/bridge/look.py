@@ -127,8 +127,11 @@ class Look:
       return "The car's battery is low"
     return None
 
-  def stop(self) -> None:
-    self.until = 0.0
+  def stop(self, until: float | None = None) -> None:
+    """until: only if nobody has asked again meanwhile"""
+    with self.lock:
+      if until in (None, self.until):
+        self.until = 0.0
 
   def drove(self) -> None:
     self.looked = 0.0
@@ -144,13 +147,14 @@ class Look:
       while True:
         if not self.driving:
           self.params.put_bool("LookAround", True, block=True)
+        until = self.until
         try:
           self.send_pictures(bridge)
         except NotPaired:
-          self.stop()
+          self.stop(until)
         except Exception:
           cloudlog.exception("bridge: pictures")
-          self.stop()
+          self.stop(until)
         with self.lock:  # somebody may have asked again a moment ago
           if not self.wanted():
             self.params.put_bool("LookAround", False, block=True)
@@ -162,23 +166,24 @@ class Look:
 
   def send_pictures(self, bridge: Bridge) -> None:
     camera, client, failures, started, last, checked = "", None, 0, self.clock(), self.clock(), self.clock()
-    while self.wanted():
-      began, metered = self.clock(), self.metered()
-      self.looked, last = self.looked + (0.0 if self.driving else began - last), began
+    driving = self.driving
+    while self.wanted() and self.driving == driving:  # asked again after the car was started, or stopped: run() begins anew then
+      began, metered, until = self.clock(), self.metered(), self.until
+      self.looked, last = self.looked + (0.0 if driving else began - last), began
       if began - checked > CHECK:
         checked = began
-        if (not self.driving and self.looked > ALTOGETHER) or self.problem(self.driving) is not None:
-          return self.stop()
+        if (not driving and self.looked > ALTOGETHER) or self.problem(driving) is not None:
+          return self.stop(until)
       if client is None or camera != self.camera:
         camera = self.camera
         client = VisionIpcClient("camerad", CAMERAS[camera], True)
-        if not self.driving:  # all cameras run then, and nobody needs light in the cabin for a look at the road
+        if not driving:  # all cameras run then, and nobody needs light in the cabin for a look at the road
           self.params.put_bool("DisableDriverCameraIR", camera != "cabin", block=True)
       buf = client.recv(500) if client.is_connected() or client.connect(False) else None
       if buf is None or client.frame_id < SETTLE:
         if buf is None and began - started > START:
           cloudlog.error("bridge: no pictures from the camera")
-          return self.stop()
+          return self.stop(until)
         time.sleep(0.1)
         continue
       started = began
@@ -189,6 +194,6 @@ class Look:
       except Unreachable:
         go_on, failures = True, failures + 1
       if not go_on or failures >= FAILURES:
-        return self.stop()
+        return self.stop(until)
       time.sleep(max((3.0 if metered else 1.0) - (self.clock() - began), 0.05))
     return None

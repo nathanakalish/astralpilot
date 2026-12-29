@@ -10,11 +10,12 @@ from unittest import mock
 
 from opendbc.car.structs import car
 from openpilot.astralpilot import connection, quiet
+from openpilot.astralpilot.quiet import Quiet
 from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Alert
+from openpilot.selfdrive.selfdrived.events import EVENTS, Alert
 from openpilot.selfdrive.ui.lib import notifications, prime_state
 from openpilot.selfdrive.ui.mici.layouts.settings import firehose
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -65,11 +66,15 @@ class TestConnection(OpenpilotTestCase):
     uploader.getxattr.__globals__["_cached_attributes"].clear()
     assert list(up.list_upload_files(False)) == [] and self.params.get("AthenadUploadQueue") is None
     assert os.getxattr(logs / "swaglog.0000000001", athenad.LOG_ATTR_NAME) == athenad.LOG_ATTR_VALUE_MAX_UNIX_TIME
+    assert athenad.listDataDirectory() == [], "comma can't ask for them either"
+    asked = athenad.uploadFilesToUrls([{"fn": f"{drive.name}/{name}", "url": "http://localhost/x", "headers": {}} for name in ("qlog.zst", "qcamera.ts")])
+    assert asked == {"enqueued": 0, "items": [], "failed": [f"{drive.name}/qlog.zst", f"{drive.name}/qcamera.ts"]}
     newer = drive.with_name("00000002--0123456789--0")
     newer.mkdir()
     (newer / "qlog.zst").write_bytes(b"x")
     connection.switch(self.params, True)  # it is on already
     assert [fn for _, _, fn in up.list_upload_files(False)] == [str(newer / "qlog.zst")]
+    assert athenad.listDataDirectory() == [f"{newer.name}/qlog.zst"]
 
   def test_athenad_ends(self):
     daemon = managed_processes["manage_athenad"]
@@ -131,24 +136,47 @@ class TestConnection(OpenpilotTestCase):
 
 
 class TestQuietMode(OpenpilotTestCase):
-  def test_only_the_chimes_of_the_everyday(self):
-    params = Params()
+  def setup_method(self):
+    self.params, self.now = Params(), 0.0
+    self.quiet = Quiet(self.params, lambda: self.now)
+
+  def hear(self, *alerts: tuple[str, int], brake: float | None = None, seconds: float = 1.0) -> list[tuple[float, int]]:
+    """Each alert for 0.2 s, as openpilot gives them, one after the other. What is played, and from when. brake: from then on"""
+    heard: list[tuple[float, int]] = []
+    for step in range(round(seconds / 0.05)):
+      at = self.now = round(step * 0.05, 2)
+      name, sound = alerts[step // 4] if step // 4 < len(alerts) else ("", AudibleAlert.none)
+      sm = {"selfdriveState": NS(alertType=name, alertSound=NS(raw=sound)), "carState": NS(brakePressed=brake is not None and at >= brake - 1e-6)}
+      played = self.quiet.sound(sm)
+      if played != (heard[-1][1] if heard else AudibleAlert.none):
+        heard.append((round(at, 2), played))
+    return heard
+
+  def test_only_the_chimes_of_what_the_driver_does(self):
     names = {number: name for name, number in log.OnroadEvent.EventName.schema.enumerants.items()}
-    states = [NS(alertType=f"{names[event]}/{kind}", alertSound=NS(raw=alert.audible_alert))
-              for event, by_type in EVENTS.items() for kind, alert in by_type.items() if isinstance(alert, Alert)]
-    assert all(quiet.sound(s, params) == s.alertSound.raw for s in states), "it is off"
-    params.put_bool("QuietMode", True, block=True)
-    silent = {s.alertType for s in states if quiet.sound(s, params) != s.alertSound.raw}
-    assert silent and all(kind in (ET.ENABLE, ET.USER_DISABLE) for kind in (s.partition("/")[2] for s in silent))
-    assert "buttonEnable/enable" in silent and "buttonCancel/userDisable" in silent
-    assert {s.alertType for s in states if s.alertSound.raw in quiet.CHIMES} - silent == {"startupCruiseCanceled/permanent", "speedTooLow/immediateDisable"}
+    alerts = [(f"{names[event]}/{kind}", alert.audible_alert) for event, by_type in EVENTS.items() for kind, alert in by_type.items()
+              if isinstance(alert, Alert) and alert.audible_alert != AudibleAlert.none]
+    assert all(self.hear(alert, seconds=0.2)[0] == (0.0, alert[1]) for alert in alerts), "it is off"
+    self.params.put_bool("QuietMode", True, block=True)
+    heard = {name: self.hear((name, sound)) for name, sound in alerts}
+    assert {name for name, h in heard.items() if not h} == {"pcmEnable/enable", "buttonEnable/enable", "buttonCancel/userDisable", "parkBrake/userDisable",
+                                                            "pedalPressed/userDisable", "steerDisengage/userDisable"}
+    late = {name for name, h in heard.items() if h and h[0] == (quiet.WAIT, AudibleAlert.disengage)}
+    assert late == {"pcmDisable/userDisable", "wrongCarMode/userDisable", "wrongCruiseMode/userDisable"}
+    assert all(heard[name][0] == (0.0, sound) for name, sound in alerts if heard[name] and name not in late), "warnings, and what doesn't work"
 
   def test_ours(self):
-    params = Params()
-    params.put_bool("QuietMode", True, block=True)
-    for name, silent in (("astralpilotSteeringStarts", True), ("astralpilotSteeringEnds", True), ("astralpilotSteeringOff", False)):
-      state = NS(alertType=name, alertSound=NS(raw=AudibleAlert.disengage))
-      assert (quiet.sound(state, params) == AudibleAlert.none) == silent, name
-    state = NS(alertType="buttonEnable/enable", alertSound=NS(raw=AudibleAlert.warningImmediateSystem))
-    assert quiet.sound(state, params) == AudibleAlert.warningImmediateSystem, "whatever it is about"
+    self.params.put_bool("QuietMode", True, block=True)
+    for name, heard in (("SteeringStarts", []), ("SteeringEnds", []), ("SteeringOff", [0.0]), ("SteeringEndsWithMain", [quiet.WAIT])):
+      assert [at for at, sound in self.hear((f"astralpilot{name}", AudibleAlert.disengage)) if sound] == heard, name
 
+  def test_the_car_ends_it(self):
+    """A moment before the brake shows, if it was the driver's"""
+    self.params.put_bool("QuietMode", True, block=True)
+    ends = ("pcmDisable/userDisable", AudibleAlert.disengage)
+    assert self.hear(ends) == [(0.4, AudibleAlert.disengage), (0.65, AudibleAlert.none)]
+    for brake in (0.0, 0.05, 0.2, 0.35):
+      assert self.hear(ends, brake=brake) == [], brake
+    assert self.hear(ends, brake=0.5)[0] == (0.4, AudibleAlert.disengage)
+    assert self.hear(ends, ("buttonEnable/enable", AudibleAlert.engage)) == [], "on again"
+    assert self.hear(ends, ("fcw/permanent", AudibleAlert.warningSoft)) == [(0.2, AudibleAlert.warningSoft), (0.4, AudibleAlert.none)]

@@ -177,7 +177,8 @@ class Steering:
       self.off()  # cruise ended over something that ends the steering as well, whether its 3 s ran out or the driver was quicker. The alert is up
     elif self.wanted and (not self.main or EventName.steerDisengage in names or
                           (names & DISENGAGE_ALARMS and (EventName.pedalPressed in names or (self.enabled and not enabled)))):
-      self.off(*([sound_alert("SteeringEnds", AudibleAlert.disengage)] if self.running and not self.enabled else []))
+      name = "SteeringEnds" if self.main else "SteeringEndsWithMain"  # the car can do that by itself, see quiet.py
+      self.off(*([sound_alert(name, AudibleAlert.disengage)] if self.running and not self.enabled else []))
     elif enabled and not self.enabled:
       self.on()  # SET and RES bring everything on
     elif pressed and self.wanted:

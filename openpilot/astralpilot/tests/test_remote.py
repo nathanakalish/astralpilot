@@ -334,6 +334,28 @@ class TestLook(BridgeTest):
     self.until_done()
 
 
+  def test_asked_again_as_the_drive_ends(self):
+    self.cameras()
+    self.params.put_bool("IsOffroad", False, block=True)
+    self.look.start(this_device(self.params), {"camera": "road"})
+    self.wait_for("camera=road")
+    thread = self.look.thread
+    with mock.patch.object(self.look, "wanted", return_value=True):  # it hasn't noticed yet
+      self.params.put_bool("IsOffroad", True, block=True)
+      self.look.start(self.device, {"camera": "wide"})
+      self.wait_for("camera=wide")
+      assert self.look.thread is thread and self.params.get_bool("LookAround"), "the cameras run for it"
+    self.look.stop()
+    self.until_done()
+
+  def test_asked_again_as_it_stops(self):
+    until = self.look.until = 5.0
+    self.look.until = 7.0
+    self.look.stop(until)
+    assert self.look.until == 7.0
+    self.look.stop()
+    assert self.look.until == 0.0
+
   def test_no_pictures(self):
     with mock.patch.object(look, "START", 0.3):
       self.look.start(self.device, {"camera": "road"})

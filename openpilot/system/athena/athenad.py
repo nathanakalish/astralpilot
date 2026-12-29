@@ -34,6 +34,7 @@ from websocket import (ABNF, WebSocket, WebSocketException, WebSocketTimeoutExce
                        create_connection)
 
 import openpilot.cereal.messaging as messaging
+from openpilot.astralpilot import connection
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.cereal.services import SERVICE_LIST
@@ -435,7 +436,7 @@ def scan_dir(path: str, prefix: str) -> list[str]:
         if rel_path.startswith(prefix) or prefix.startswith(rel_path):
           files.extend(scan_dir(e.path, prefix))
       else:
-        if rel_path.startswith(prefix):
+        if rel_path.startswith(prefix) and not connection.stays(e.path):
           files.append(rel_path)
   return files
 
@@ -549,6 +550,7 @@ class VideoClips:
         inputs = (
           os.path.join(Paths.log_root(), f"{clip.route}--{segment}", clip.camera)
           for segment in range(first_segment, math.ceil(clip.source_end_time / SEGMENT_LENGTH))
+          if not connection.stays(os.path.join(Paths.log_root(), f"{clip.route}--{segment}", clip.camera))
         )
         self._encode(clip, inputs, temporary_path, clip.source_start_time - first_segment * SEGMENT_LENGTH,
                      clip.source_end_time - clip.source_start_time)
@@ -574,7 +576,7 @@ class VideoClips:
       return clips
     with entries:
       for entry in entries:
-        if entry.name.startswith(".") or not entry.is_file():
+        if entry.name.startswith(".") or not entry.is_file() or connection.stays(entry.path):
           continue
         probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=ai.comma.clip.settings",
                                 "-of", "json", entry.path], capture_output=True, text=True)
@@ -601,7 +603,7 @@ class VideoClips:
             continue
           with os.scandir(entry.path) as files:
             for camera in files:
-              if camera.is_file() and camera.name.endswith("camera.hevc"):
+              if camera.is_file() and camera.name.endswith("camera.hevc") and not connection.stays(camera.path):
                 cameras.setdefault(camera.name, []).append(int(segment))
     except OSError:
       return {}
@@ -659,6 +661,7 @@ class VideoClips:
     path = os.path.join(self.clip_path, filename)
     size = os.path.getsize(path)
     assert offset <= size, "offset past end of file"
+    assert not connection.stays(path), "stays on the device"
     with open(path, "rb") as f:
       f.seek(offset)
       data = f.read(CLIP_CHUNK_SIZE)
@@ -694,7 +697,7 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   failed: list[str] = []
   for file in files:
     path = os.path.join(Paths.log_root(), file.fn)
-    if not os.path.exists(path) and not os.path.exists(strip_zst_extension(path)):
+    if not any(os.path.exists(p) and not connection.stays(p) for p in (path, strip_zst_extension(path))):
       failed.append(file.fn)
       continue
 
