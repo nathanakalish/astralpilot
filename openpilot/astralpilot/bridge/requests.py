@@ -14,7 +14,6 @@ from openpilot.astralpilot.bridge.live import Live
 from openpilot.astralpilot.bridge.look import Look
 from openpilot.astralpilot.bridge.network import Network
 from openpilot.astralpilot.bridge.settings import Device
-from openpilot.astralpilot.bridge.wifi import Wifi
 from openpilot.astralpilot.driving import is_ours
 from openpilot.astralpilot.maps import choice
 from openpilot.cereal import messaging
@@ -73,7 +72,6 @@ class Requests:
     self.waiter, self.teller, self.speaker = (Bridge(pairing, about) for _ in range(3))
     self.live = Live()
     self.look = Look(params, lambda: Bridge(pairing, about))
-    self.wifi = Wifi(lambda: self.reach(Bridge(pairing, about)), self.waiter.interrupt)
     self.told: dict | None = None
     self.network = Network(params)
     self.stopped = threading.Event()
@@ -87,7 +85,6 @@ class Requests:
     self.stopped.set()
     self.waiter.interrupt()
     self.look.stop()
-    self.wifi.stop()
 
   def wanted(self) -> bool:
     """link.py stops this, but it may be in the middle of a file when the pairing is ended"""
@@ -111,37 +108,16 @@ class Requests:
         failures += 1
 
   def state(self) -> dict:
-    return {**state(this_device(self.params), self.network), "wifi": self.wifi.describe(), "look": look.describe(self.params)}
-
-  def reach(self, bridge: Bridge) -> bool:
-    """Whether the bridge can be reached over a new connection"""
-    try:
-      bridge.tell(self.state())
-      return True
-    except (Unreachable, NotPaired):
-      return False
-    finally:
-      bridge.close()
+    return {**state(this_device(self.params), self.network), "look": look.describe(self.params)}
 
   def speak(self) -> None:
-    driving = not self.params.get_bool("IsOffroad")
-    self.wifi.rest(driving)
-    if driving:
+    if not self.params.get_bool("IsOffroad"):
       self.look.drove()
     self.live.step(self.speaker)
 
   def do(self, device: Device, what: str, values: dict) -> str | None:
     """Returns why not"""
-    match what:
-      case "look":
-        return self.look.start(device, values)
-      case "wifi_look":
-        return self.wifi.look()
-      case "wifi_join":
-        return self.wifi.allow_join(values)
-      case "wifi_forget":
-        return self.wifi.forget(values)
-    return do(device, what, values)
+    return self.look.start(device, values) if what == "look" else do(device, what, values)
 
   def tell(self) -> None:
     now = self.state()
@@ -164,6 +140,4 @@ class Requests:
     self.told = None  # the other thread may be sending an older state right now, so it looks again
     in_time = self.waiter.answer(name, refused)
     if refused is None and in_time and self.wanted():
-      if what == "wifi_join":
-        self.wifi.join(values)
       do_at_last(device, what)

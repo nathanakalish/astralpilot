@@ -1,4 +1,4 @@
-"""What a bridge can ask about and do from afar, beyond settings and drives: see specs in bridge/live.py, look.py, wifi.py and device.py."""
+"""What a bridge can ask about and do from afar, beyond settings and drives: see specs in bridge/live.py, look.py and device.py."""
 import io
 import math
 import os
@@ -16,7 +16,7 @@ from PIL import Image
 from msgq.visionipc import VisionIpcServer
 from opendbc.car.structs import car
 from openpilot.astralpilot import processes
-from openpilot.astralpilot.bridge import client, link, live, look, requests, wifi
+from openpilot.astralpilot.bridge import client, link, live, look, requests
 from openpilot.astralpilot.bridge import device as this
 from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, Want
 from openpilot.astralpilot.bridge.link import by_drive
@@ -28,7 +28,6 @@ from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.system.manager.process_config import managed_processes
-from openpilot.system.ui.lib.wifi_manager import SecurityType
 
 ThermalStatus, NetworkType = log.DeviceState.ThermalStatus, log.DeviceState.NetworkType
 
@@ -482,210 +481,6 @@ class TestWhenNotToLook(OpenpilotTestCase):
       assert driving == (problem if word == "hot" else None), "the car charges its battery"
 
 
-class FakeManager:
-  """In place of comma's WifiManager and the system's network service"""
-  latest: "FakeManager"
-  around = [NS(ssid=name, strength=strength, security_type=security, is_tethering=name == "weedle") for name, strength, security in (
-    ("Home", 80, SecurityType.WPA2), ("Cafe", 40, SecurityType.OPEN), ("Office", 30, SecurityType.UNSUPPORTED), ("weedle", 100, SecurityType.WPA),
-    ("Garage", 55, SecurityType.WPA2))]
-
-  def __init__(self):
-    self.networks: list = list(self.around)
-    self.connected_ssid: str | None = "Home"
-    self.slow = False  # it connects, but later than anybody waits
-    self.connecting: str | None = None
-    self.saved = {"Home": "the right one"}
-    self.right = {"Garage": "opensesame", "Home": "the right one"}
-    self.calls: list[tuple] = []
-    self.need_auth = lambda name: None
-    self.later: list = []
-    FakeManager.latest = self
-
-  @property
-  def wifi_state(self): return NS(ssid=self.connecting or self.connected_ssid)
-  def set_active(self, active): self.calls.append(("active", active))
-  def is_connection_saved(self, name): return name in self.saved
-  def add_callbacks(self, need_auth): self.need_auth = need_auth
-
-  def process_callbacks(self):
-    for call in self.later:
-      call()
-    self.later = []
-
-  def forget_connection(self, name, block=False):
-    self.calls.append(("forget", name))
-    self.saved.pop(name, None)
-    self._deactivate_connection(name)
-
-  def _deactivate_connection(self, name):
-    self.calls.append(("deactivate", name))
-    self.connected_ssid = None if self.connected_ssid == name else self.connected_ssid
-    self.connecting = None if self.connecting == name else self.connecting
-
-  def activate_connection(self, name, block=False):
-    self.calls.append(("activate", name))
-    if name in self.saved:
-      self.try_password(name, self.saved[name])
-
-  def connect_to_network(self, name, password):
-    self.calls.append(("connect", name, password))
-    self.saved[name] = password  # the old one is deleted first
-    self.try_password(name, password)
-
-  def try_password(self, name, password):
-    self.connected_ssid = self.connecting = None
-    if self.slow:
-      self.connecting = name
-    elif self.right.get(name, "") == password:
-      self.connected_ssid = name
-    else:
-      self.later.append(lambda: self.need_auth(name))
-
-
-class TestWifi(OpenpilotTestCase):
-  def setUp(self):
-    super().setUp()
-    self.reachable, self.now = True, 0.0
-    for patch in (mock.patch.object(wifi, "WifiManager", FakeManager), mock.patch.multiple(wifi, TICK=0.001, JOIN=0.2, REACH=0.2)):
-      patch.start()
-      self.addCleanup(patch.stop)
-    self.moves = 0
-    self.wifi = wifi.Wifi(lambda: self.reachable, self.move)
-    assert self.wifi.look() is None
-
-  def move(self) -> None:
-    self.moves += 1
-
-  def join(self, name: str, password: str | None = None) -> dict:
-    values = {"name": name, "password": password}
-    assert self.wifi.allow_join(values) is None
-    self.wifi.join(values)
-    end = time.monotonic() + 5
-    while self.wifi.joining is not None:
-      assert time.monotonic() < end
-      time.sleep(0.001)
-    return self.wifi.describe()
-
-  def network(self, name: str) -> dict:
-    return next(n for n in self.wifi.describe()["networks"] if n["name"] == name)
-
-  def test_what_is_around(self):
-    now = self.wifi.describe()
-    assert [n["name"] for n in now["networks"]] == ["Home", "Cafe", "Garage"] and now["joining"] is None and now["problem"] is None
-    assert self.network("Home") == {"name": "Home", "strength": 80, "secure": True, "saved": True, "connected": True}
-    assert self.network("Cafe") == {"name": "Cafe", "strength": 40, "secure": False, "saved": False, "connected": False}
-
-  def test_joining(self):
-    now = self.join("Garage", "opensesame")
-    assert now["problem"] is None and self.network("Garage")["connected"] and self.network("Garage")["saved"] and not self.network("Home")["connected"]
-    assert "opensesame" not in str(now) and self.moves == 1
-    assert self.join("Home")["problem"] is None and FakeManager.latest.calls[-1] == ("activate", "Home"), "saved: without a password"
-    assert self.join("Cafe")["problem"] is None and self.network("Cafe")["connected"]
-
-  def test_a_wrong_password(self):
-    now = self.join("Garage", "open says me")
-    assert now["problem"] == "Wrong password for Garage"
-    assert self.network("Home")["connected"] and not self.network("Garage")["saved"]
-
-  def test_a_network_without_a_way_to_the_bridge(self):
-    self.reachable = False
-    now = self.join("Cafe")
-    assert now["problem"] == "The bridge can't be reached through Cafe" and self.network("Home")["connected"] and not self.network("Cafe")["saved"]
-    FakeManager.latest.connected_ssid = None  # over cellular until now: nothing to go back to but that
-    now = self.join("Cafe")
-    assert now["problem"] is not None and FakeManager.latest.connected_ssid is None
-
-  def test_a_saved_one_over_cellular(self):
-    """It leads nowhere, and there was no other to go back to: then it has to let go of it"""
-    for slow in (False, True):
-      with self.subTest(slow=slow):
-        manager = FakeManager.latest
-        manager.connected_ssid, manager.connecting, manager.slow, self.reachable = None, None, slow, False
-        self.wifi.list_networks(self.wifi.use())
-        assert self.join("Home")["problem"] is not None
-        assert manager.wifi_state.ssid is None and self.network("Home")["saved"] and manager.calls[-1] == ("deactivate", "Home")
-
-  def test_a_new_password_for_a_saved_one(self):
-    self.join("Garage", "opensesame")
-    manager = FakeManager.latest
-    manager.right["Home"] = "a new one"
-    assert self.join("Home")["problem"] == "Wrong password for Home" and self.network("Garage")["connected"] and self.network("Home")["saved"]
-    assert self.join("Home", "a new one")["problem"] is None and manager.saved["Home"] == "a new one"
-
-  def test_a_typo_for_a_saved_one(self):
-    """The password it knows works, so nobody needs the other one"""
-    self.join("Garage", "opensesame")
-    assert self.join("Home", "the wrong one")["problem"] is None and FakeManager.latest.saved["Home"] == "the right one"
-
-  def test_a_bridge_that_is_away_for_a_moment(self):
-    """The password was right. A saved network isn't forgotten for that"""
-    self.join("Garage", "opensesame")
-    self.reachable = False
-    assert self.join("Home", "the right one")["problem"] is not None and self.network("Home")["saved"] and self.network("Garage")["connected"]
-
-  def test_something_breaks(self):
-    with mock.patch.object(FakeManager, "connect_to_network", side_effect=OSError("no")):
-      assert self.join("Garage", "opensesame")["problem"] == "Couldn't connect to Garage"
-    assert self.network("Home")["connected"] and self.wifi.joining is None
-
-  def test_a_saved_one_that_leads_nowhere_stays_saved(self):
-    self.join("Garage", "opensesame")
-    self.reachable = False
-    assert self.join("Home")["problem"] is not None
-    assert self.network("Home")["saved"] and self.network("Garage")["connected"]
-
-  def test_what_is_refused(self):
-    for values in ({}, {"name": "Elsewhere"}, {"name": "Home"}, {"name": "Garage"}, *({"name": "Garage", "password": p} for p in ("short", "x" * 64))):
-      assert self.wifi.allow_join(values) is not None, values
-    self.wifi.joining = "Cafe"
-    assert self.wifi.allow_join({"name": "Garage", "password": "opensesame"}) is not None
-    self.wifi.joining = None
-    for name in ("Home", "Garage", "Elsewhere", None):
-      assert self.wifi.forget({"name": name}) is not None, name
-
-  def test_forgetting(self):
-    self.join("Garage", "opensesame")
-    assert self.wifi.forget({"name": "Home"}) is None and not self.network("Home")["saved"]
-
-  def test_it_lets_go_after_a_while(self):
-    clock = mock.Mock(return_value=100.0)
-    self.wifi.clock = clock
-    self.wifi.look()
-    first = FakeManager.latest
-    clock.return_value += wifi.IDLE - 1
-    self.wifi.rest()
-    assert self.wifi.active
-    clock.return_value += 2
-    self.wifi.rest()
-    assert not self.wifi.active and first.calls[-1] == ("active", False) and self.wifi.describe()["networks"] == []
-    count = len(first.calls)
-    self.wifi.rest()
-    assert len(first.calls) == count
-    assert self.wifi.look() is None and first.calls[-1] == ("active", True) and FakeManager.latest is first, "the same one: a new one would know nothing yet"
-    self.wifi.rest(driving=True)
-    assert not self.wifi.active, "never in a drive"
-
-  def test_a_press_at_the_last_moment(self):
-    clock = mock.Mock(return_value=100.0)
-    self.wifi.clock = clock
-    self.wifi.look()
-    clock.return_value += wifi.IDLE + 1
-    assert self.wifi.allow_join({"name": "Cafe"}) is None
-    self.wifi.rest()
-    assert self.wifi.active and self.wifi.networks
-
-  def test_a_list_that_comes_late(self):
-    with mock.patch.object(FakeManager, "around", []), mock.patch.object(wifi, "LOOK", 3), mock.patch.object(wifi, "TICK", 0.05):
-      fresh = wifi.Wifi(lambda: True, self.move)
-      home = NS(ssid="Home", strength=1, security_type=SecurityType.OPEN, is_tethering=False)
-      threading.Timer(0.3, lambda: setattr(FakeManager.latest, "networks", [home])).start()
-      assert fresh.look() is None
-
-  def test_nothing_around(self):
-    with mock.patch.object(FakeManager, "around", []), mock.patch.object(wifi, "LOOK", 0.01):
-      assert wifi.Wifi(lambda: True, self.move).look() is not None
-
-
 class TestDevice(BridgeTest):
   def test_openpilot_is_off_but_the_car_is_on(self):
     """As when the device is too hot to start. It would be off in the middle of a drive"""
@@ -736,8 +531,8 @@ class TestRequests(BridgeTest):
   """All of it together, over the wire"""
   def setup_method(self):
     self.prepare()
-    for patch in (mock.patch.object(requests, "LOOK", 0.05), mock.patch.object(requests, "RETRY", (0.05,)), mock.patch.object(wifi, "WifiManager", FakeManager),
-                  mock.patch.object(wifi, "TICK", 0.01), mock.patch.object(requests.time, "sleep", lambda _: None)):
+    for patch in (mock.patch.object(requests, "LOOK", 0.05), mock.patch.object(requests, "RETRY", (0.05,)),
+                  mock.patch.object(requests.time, "sleep", lambda _: None)):
       patch.start()
       self.addCleanup(patch.stop)
     pairing = {"addresses": [self.bridge.address], "fingerprint": self.bridge.fingerprint, "token": self.bridge.token}
@@ -758,35 +553,11 @@ class TestRequests(BridgeTest):
     self.until(lambda: len(self.bridge.results) > count)
     return self.bridge.results[-1]["refused"]
 
-  def test_wifi(self):
-    assert self.ask("wifi_look") is None and [n["name"] for n in self.bridge.states[-1]["wifi"]["networks"]] == ["Home", "Cafe", "Garage"]
-    assert self.ask("wifi_join", name="Garage", password="opensesame") is None
-    self.until(lambda: next(n for n in self.bridge.states[-1]["wifi"]["networks"] if n["name"] == "Garage")["connected"])
-    self.until(lambda: self.bridge.states[-1]["wifi"]["joining"] is None)
-    assert not any("opensesame" in str(s) for s in self.bridge.states)
-    assert self.ask("wifi_forget", name="Garage") is not None and self.ask("wifi_forget", name="Home") is None
-
-  def test_it_listens_again_at_once_after_joining(self):
-    """The wait on the old connection would only end after 75 s"""
-    self.ask("wifi_look")
-    self.bridge.holds = 60
-    connect = FakeManager.try_password
-
-    def later(manager, name, password):
-      threading.Event().wait(0.5)  # it waits for the next request by then
-      self.bridge.network += 1
-      connect(manager, name, password)
-    with mock.patch.object(FakeManager, "try_password", later):
-      self.ask("wifi_join", name="Garage", password="opensesame")
-      self.until(lambda: any(n["name"] == "Garage" and n["connected"] for n in self.bridge.states[-1]["wifi"]["networks"]))
-    assert self.ask("wifi_look") is None
-
-  def test_the_bridge_is_away(self):
-    """Then it still stops looking for networks"""
-    self.ask("wifi_look")
-    self.bridge.fail_with = 500
-    self.running.wifi.asked -= wifi.IDLE
-    self.until(lambda: not self.running.wifi.active)
+  def test_what_it_can_do(self):
+    """Its Wi-Fi is only for its own screen"""
+    self.until(lambda: self.bridge.states)
+    assert set(self.bridge.states[-1]) == {"settings", "software", "network", "car", "maps", "look"}
+    assert self.ask("wifi_look") == "This version of Astralpilot can't do that"
 
   def test_restart(self):
     self.bridge.too_late = True
