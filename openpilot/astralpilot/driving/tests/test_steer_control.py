@@ -20,12 +20,15 @@ DELAY = 0.385
 
 
 class Wheel:
-  """With friction: it stands still until there is enough torque, answers 0.09 s late, and the turn pushes it back. The torque rises and falls as fast as the
-  panda lets it"""
+  """As measured: with little torque it creeps, with more than its friction it runs, 0.09 s late, and the turn pushes it back. The torque rises and falls as
+  fast as the panda lets it"""
   UP, DOWN = 35 / 1439, 70 / 1439  # every 0.02 s
 
-  def __init__(self, v: float, friction=0.145, hold=1.0):
+  CREEP = 1.5  # deg/s
+
+  def __init__(self, v: float, friction=0.13, hold=1.0):
     self.friction, self.holds = friction, hold
+    self.stuck = False
     self.go(v)
     self.angle = self.rate = 0.0
     self.VM = VehicleModel(CP)
@@ -33,11 +36,20 @@ class Wheel:
     self.frame = 0
 
   def go(self, v: float) -> None:
-    self.v, self.hold = v, self.holds * float(np.interp(v, sc.SPEEDS, sc.HOLD))
-    self.crawl = float(np.interp(v, [5.0, 8.0], [0.008, 0.0]))
+    self.v = v
 
   def turning(self, angle: float) -> float:
     return -self.VM.calc_curvature(math.radians(angle), self.v, 0.0) * self.v**2
+
+  def held_by(self) -> float:
+    """The torque that holds it where it is, by the numbers in the controller. Tests with others show that it doesn't depend on them"""
+    turn = -self.turning(self.angle)
+    most = 1 - sc.HOLD_LESS * min(abs(turn), sc.MAX_TURN)
+    fast = float(np.interp(self.v, sc.SPEEDS, sc.HOLD)) * turn * most
+    slow = float(np.interp(self.v, sc.ANGLE_SPEEDS, sc.ANGLE_HOLD)) * self.angle / (1 + abs(self.angle) / sc.ANGLE_HALF)
+    slow += float(np.interp(self.v, sc.ANGLE_SPEEDS, sc.TURN_HOLD)) * turn * most
+    share = float(np.interp(self.v, sc.SLOW_SPEEDS, [0.0, 1.0]))
+    return self.holds * (share * fast + (1 - share) * slow)
 
   def step(self, torque: float) -> None:
     late, last = self.torques[0], self.torques[-1]
@@ -47,15 +59,11 @@ class Wheel:
       last = min(max(torque, least), most)
     self.torques.append(last)
     self.frame += 1
-    for _ in range(10):
-      turn = -self.turning(self.angle)
-      push = late - self.hold * turn * (1 - sc.HOLD_LESS * min(abs(turn), sc.MAX_TURN)) - self.crawl * min(max(self.angle, -40.0), 40.0)
-      friction = self.friction + 0.043 * abs(turn)
-      if self.rate == 0.0 and abs(push) <= friction * 1.1:
-        break
-      way = math.copysign(1.0, self.rate or push)
-      rate = self.rate + 0.001 * (push - friction * way - 0.0033 * self.rate) / 0.00007
-      self.rate = 0.0 if self.rate * rate < 0 else rate
+    for _ in range(0 if self.stuck else 10):
+      friction = self.friction + 0.046 * abs(self.turning(self.angle))
+      way = math.tanh(self.rate / self.CREEP)
+      stiff = friction * (1 - way**2) / self.CREEP + 0.0035
+      self.rate += 0.001 * (late - self.held_by() - friction * way - 0.0035 * self.rate) / (0.00007 + 0.001 * stiff)
       self.angle += self.rate * 0.001
 
 
@@ -71,11 +79,16 @@ def drive(control, wheel: Wheel, wanted, seconds: float, limited=False, pressed=
   return np.array(out)
 
 
-def biggest_step(angle) -> float:
-  """deg it runs without a stop"""
-  moving = np.abs(np.diff(angle)) > 0.015
-  edges = np.flatnonzero(np.diff(np.r_[0, moving, 0]))
-  return max((abs(angle[b] - angle[a]) for a, b in zip(edges[::2], edges[1::2], strict=True)), default=0.0)
+def uneven(angle) -> float:
+  """deg/s: how much the speed of the wheel goes up and down within less than a second"""
+  rate = np.diff(angle) / DT_CTRL
+  k = np.ones(81) / 81
+  return float(np.std((rate - np.convolve(np.pad(rate, 40, "edge"), k, "valid"))[100:]))
+
+
+def off(out, wanted) -> float:
+  """m/s^2 from what was asked for DELAY ago"""
+  return float(np.sqrt(np.mean([(turn - wanted(k * DT_CTRL - DELAY))**2 for k, turn in enumerate(out[:, 0])])))
 
 
 def bend(t: float) -> float:
@@ -88,20 +101,60 @@ class TestSteerControl(OpenpilotTestCase):
     return make(CP, CI, DT_CTRL)
 
   def test_a_slow_bend_without_jerks(self):
-    for v in (9.0, 14.0, 20.0, 30.0):
+    for v in (4.0, 6.0, 9.0, 14.0, 17.0, 20.0, 30.0):
       ours, commas = (drive(self.control(make), Wheel(v), bend, 16) for make in (SteerControl, LatControlTorque))
-      whole = np.ptp(ours[:, 1])
-      late = np.array([bend(k * DT_CTRL - DELAY) for k in range(len(ours))])
-      assert np.sqrt(np.mean((ours[:, 0] - late)**2)) < 0.1, "it makes the turn that is asked for"
-      steps = [biggest_step(r[:, 1]) for r in (ours, commas)]
-      assert steps[0] < 0.75 * steps[1] and steps[0] < 0.12 * whole, (v, steps, whole)
+      assert off(ours, bend) < min(0.06, off(commas, bend)), "it makes the turn that is asked for"
+      jerks = [uneven(r[:, 1]) for r in (ours, commas)]
+      assert jerks[0] < max(0.25, 0.25 * jerks[1]), (v, jerks)
 
   def test_other_wheels(self):
-    for friction, hold in ((0.11, 1.0), (0.19, 1.0), (0.145, 0.85), (0.145, 1.15)):
-      out = drive(self.control(), Wheel(14.0, friction, hold), bend, 16)
-      late = np.array([bend(k * DT_CTRL - DELAY) for k in range(len(out))])
-      assert np.sqrt(np.mean((out[:, 0] - late)**2)) < 0.15 and np.abs(out[:, 0]).max() < 1.45, (friction, hold)
-      assert np.ptp(out[-100:, 1]) < 0.5, "and it comes to rest"
+    for v in (6.0, 10.0, 14.0, 17.0, 20.0):
+      for friction, hold in ((0.09, 1.0), (0.18, 1.0), (0.13, 0.8), (0.13, 1.2)):
+        out = drive(self.control(), Wheel(v, friction, hold), bend, 18)
+        assert off(out, bend) < 0.15 and np.abs(out[:, 0]).max() < 1.4, (v, friction, hold)
+        assert uneven(out[:, 1]) < 3.0 and np.ptp(out[-100:, 1]) < 0.5, "and it comes to rest"
+
+  def test_the_trembling_of_what_is_asked_for(self):
+    """By two degrees of the wheel, twenty times a second, as the model does in town"""
+    for v in (5.0, 8.0, 11.0):
+      wheel, rng = Wheel(v), np.random.default_rng(1)
+      shakes = rng.normal(0.0, abs(wheel.turning(2.0)), 400)
+      out = drive(self.control(), wheel, lambda t, shakes=shakes: bend(t) + shakes[int(t * 20)], 16)
+      assert np.abs(np.diff(out[:, 2])).max() < 0.15 and uneven(out[:, 1]) < 5.0 and off(out, bend) < 0.06, v
+
+  def test_taking_over_while_the_wheel_runs_back(self):
+    """The driver has turned the wheel and lets it run back, the blinker goes out, and it steers on: from what is asked for now, not from what the wheel did"""
+    for v in (6.0, 9.0, 11.0):
+      control, wheel = self.control(), Wheel(v)
+      for k in range(100):
+        wheel.angle = 70.0 - 60.0 * k * DT_CTRL
+        CS = NS(vEgo=v, steeringAngleDeg=wheel.angle, steeringRateDeg=-60.0, steeringPressed=False)
+        control.update(False, CS, wheel.VM, NS(roll=0.0, angleOffsetDeg=0.0), False, wheel.turning(wheel.angle) / v**2, False, DELAY)
+      out = drive(control, wheel, lambda t: 0.0, 4)
+      # to the side of the driver's turn there is nothing left to do
+      assert out[:, 2].max() < 0.05 and out[:, 1].max() < 12.0 and out[:, 1].min() > -5.0, (v, out[:, 2].max(), out[:, 1].min())
+
+  def test_long_bends(self):
+    """Also with more friction than it counts on the wheel doesn't go back and forth"""
+    for v in (7.0, 11.0, 13.0, 16.0):
+      wheel = Wheel(v, friction=0.17)
+      turn = min(1.2, abs(wheel.turning(25.0)))
+      out = drive(self.control(), wheel, lambda t, turn=turn: turn * min(t / 2, 1.0), 40)
+      assert np.ptp(out[-1500:, 1]) < 0.7, (v, np.ptp(out[-1500:, 1]))
+
+  def test_the_driver_lets_go(self):
+    for v in (5.0, 9.0, 14.0):
+      control, wheel = self.control(), Wheel(v)
+      drive(control, wheel, lambda t: 0.0, 1)
+      wheel.angle = 60.0
+      drive(control, wheel, lambda t: 0.0, 0.5, pressed=True)
+      angle = drive(control, wheel, lambda t: 0.0, 5)[:, 1]
+      assert angle.min() > -5.0 and np.abs(angle[250:]).max() < 5.0 and np.abs(angle[-1]) < 2.0, (v, angle.min(), angle[-1])
+
+  def test_line(self):
+    height, slope = sc.line(np.arange(5) * 0.02 + 1.0, 0.01)
+    assert abs(height - 1.08) < 1e-9 and abs(slope - 2.0) < 1e-9
+    np.testing.assert_allclose(sc.line(np.full(60, 3.0), 0.01), (3.0, 0.0), atol=1e-9)
 
   def test_a_step(self):
     for v in (6.0, 8.0, 14.0, 30.0):
@@ -113,20 +166,45 @@ class TestSteerControl(OpenpilotTestCase):
     np.testing.assert_allclose(left, -right, atol=1e-6)
 
   def test_friction_is_overcome_before_the_wheel_is_behind(self):
-    control, wheel = self.control(), Wheel(14.0)
-    torque = drive(control, wheel, lambda t: 0.3 * t, 0.3)[:, 2]
-    assert -torque[-1] > 0.8 * sc.FRICTION[0] and wheel.angle == 0.0
+    for v, seconds in ((8.0, 0.5), (11.0, 0.5), (24.0, 0.3)):
+      wheel = Wheel(v)
+      out = drive(self.control(), wheel, lambda t: 0.3 * t, seconds)
+      assert -out[-1, 2] > 0.09 and abs(out[-1, 0]) < 0.08, (v, out[-1])
 
   def test_bank(self):
-    control, CS = self.control(), NS(vEgo=20.0, steeringAngleDeg=0.0, steeringRateDeg=0.0, steeringPressed=False)
-    VM = VehicleModel(CP)
-    params = NS(roll=0.05, angleOffsetDeg=0.0)
-    still = -VM.calc_curvature(0.0, 20.0, 0.05)
-    CS.steeringAngleDeg = 0.0
-    for _ in range(200):
-      torque, _, _ = control.update(True, CS, VM, params, True, still, False, DELAY)
-    turn = still * 400 - 0.05 * 9.81
-    assert abs(-torque - np.interp(20.0, sc.SPEEDS, sc.HOLD) * turn * (1 - sc.HOLD_LESS * abs(turn))) < 0.02, "the wheel only has to hold what the bank doesn't"
+    VM, roll = VehicleModel(CP), 0.05
+    for v, holds in ((20.0, np.interp(20.0, sc.SPEEDS, sc.HOLD)), (9.0, 0.255)):
+      control = self.control()
+      still = -VM.calc_curvature(0.0, v, roll)
+      CS = NS(vEgo=v, steeringAngleDeg=0.0, steeringRateDeg=0.0, steeringPressed=False)
+      for _ in range(200):
+        torque, _, _ = control.update(True, CS, VM, NS(roll=roll, angleOffsetDeg=0.0), True, still, False, DELAY)
+      turn = still * v**2 - roll * 9.81
+      by_angle = 0.0141 * math.degrees(VM.get_steer_from_curvature(still, v, 0.0)) if v < 15 else 0.0
+      assert abs(-torque - holds * turn * (1 - sc.HOLD_LESS * abs(turn)) - by_angle) < 0.02, "the wheel only has to hold what the bank doesn't"
+
+  def parts(self, v: float, turn: float, change: float, angle_behind=0.0):
+    """What the control for this speed gives while the turn, in m/s^2, goes on changing"""
+    control, VM = self.control(), VehicleModel(CP)
+    n = len(control.requests)
+    control.requests.extend((turn + change * (k - n + 1) * DT_CTRL) / v**2 for k in range(n))
+    there = control.request(DELAY - sc.LOOK_AHEAD_T)
+    control.frames = n
+    return (control.slow_torque if v < 13 else control.fast_torque)(v, there - VM.calc_curvature(math.radians(angle_behind), v, 0.0), 0.0, VM, DELAY)
+
+  def test_friction_grows_with_the_turn(self):
+    for v, friction in ((10.0, sc.SLOW_FRICTION), (25.0, 0.105)):
+      for turn in (0.1, 1.5):
+        _, correction, error = self.parts(v, turn, 0.5)
+        assert abs(error) < 1e-6, "it is where it should be in a moment"
+        rate = 0.5 / v**2 * math.degrees(VehicleModel(CP).get_steer_from_curvature(1e-3, v, 0.0)) / 1e-3 if v < 13 else 0.0
+        assert abs(correction - friction - sc.FRICTION_MORE * turn - sc.RATE_HOLD * rate) < 0.02, (v, turn, correction)
+
+  def test_a_wheel_that_stands_beside_its_place(self):
+    for behind in (-6.0, -2.0, 2.0, 6.0):
+      _, correction, error = self.parts(9.0, 0.0, 0.0, behind)
+      assert abs(error + VehicleModel(CP).calc_curvature(math.radians(-behind), 9.0, 0.0) * 81.0) < 1e-6
+      assert abs(correction - behind * (sc.SLOW_FRICTION / sc.BEHIND_ANGLE + sc.ANGLE_GAIN)) < 1e-3
 
   def test_a_wheel_that_is_not_mounted_straight(self):
     control, VM = self.control(), VehicleModel(CP)
@@ -159,7 +237,7 @@ class TestSteerControl(OpenpilotTestCase):
     def after(seconds=4.0, v=14.0, **kw) -> float:
       control = self.control()
       wheel = Wheel(v)
-      wheel.friction = 9.0  # stuck
+      wheel.stuck = True
       drive(control, wheel, lambda t: 0.3, seconds, **kw)
       return control.integral
     assert 0.3 < after() < 0.8 and after(60.0) == sc.MAX_INTEGRAL
@@ -184,7 +262,7 @@ class TestSteerControl(OpenpilotTestCase):
 
   def test_full_torque(self):
     control, wheel = self.control(), Wheel(14.0)
-    wheel.friction = 9.0
+    wheel.stuck = True
     drive(control, wheel, lambda t: 4.0, 5)
     assert control.integral < 0.2, "at full torque more doesn't help, and would have to come off again after the turn"
 
@@ -202,6 +280,13 @@ class TestSteerControl(OpenpilotTestCase):
       assert torque == 0.0
     out = drive(control, wheel, lambda t: 0.0, 3)
     assert np.isfinite(out).all() and abs(out[-1, 0]) < 0.2, "and they leave nothing behind"
+
+  def test_standing(self):
+    control, VM = self.control(), VehicleModel(CP)
+    CS = NS(vEgo=0.0, steeringAngleDeg=20.0, steeringRateDeg=0.0, steeringPressed=False)
+    for _ in range(100):
+      torque, _, _ = control.update(True, CS, VM, NS(roll=0.02, angleOffsetDeg=0.0), False, 0.01, False, DELAY)
+    assert math.isfinite(torque) and abs(torque) <= 1.0
 
   def test_any_kind_of_number(self):
     f = np.float64
@@ -229,14 +314,14 @@ class TestSteerControl(OpenpilotTestCase):
     def said(hold: float, turn: float, v=20.0, **kw) -> float:
       """s of it"""
       wheel = Wheel(v)
-      wheel.friction, wheel.holds = (9.0, 1.0) if hold > 9 else (0.145, hold)
+      wheel.stuck, wheel.holds = hold > 9, min(hold, 9.0)
       return drive(self.control(), wheel, lambda t: turn * min(t / 2, 1.0), 4, **kw)[:, 3].sum() * DT_CTRL
     assert said(99, 1.5) > 2.0 and said(99, -1.5) > 2.0, "stuck, though there is torque left"
     assert said(1.0, 1.5) == said(1.2, 1.5) == said(1.0, -2.0) == 0.0
     assert said(99, 1.5, pressed=True) == said(99, 1.5, v=8.0) == 0.0
     control, wheel = self.control(), Wheel(20.0)
     drive(control, wheel, lambda t: 1.5, 4)
-    wheel.friction = 9.0
+    wheel.stuck = True
     assert drive(control, wheel, lambda t: 0.3, 1.5)[:, 3].sum() == 0, "too far into the turn is something else"
 
   def test_tight_turns_at_walking_speed(self):
@@ -260,9 +345,9 @@ class TestSteerControl(OpenpilotTestCase):
 
   def test_it_says_when_it_can_not_do_more(self):
     control, wheel = self.control(), Wheel(14.0)
-    wheel.friction = 9.0
+    wheel.stuck = True
     params, state = NS(roll=0.0, angleOffsetDeg=0.0), None
-    for _ in range(round(CP.steerLimitTimer / DT_CTRL) + 5):
+    for _ in range(round(CP.steerLimitTimer / DT_CTRL) + 20):  # in town the line takes a moment to get there
       CS = NS(vEgo=14.0, steeringAngleDeg=0.0, steeringRateDeg=0.0, steeringPressed=False)
       _, _, state = control.update(True, CS, wheel.VM, params, False, 4.0 / 14.0**2, False, DELAY)
     assert state is not None and state.saturated
