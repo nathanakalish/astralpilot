@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from openpilot.astralpilot import updates
-from openpilot.astralpilot.bridge import requests, software
+from openpilot.astralpilot.bridge import device as this, software
 from openpilot.astralpilot.bridge.requests import do, this_device
 from openpilot.astralpilot.bridge.settings import ONLY_OFF
 from openpilot.common.basedir import BASEDIR
@@ -239,10 +239,10 @@ class TestUndone(OpenpilotTestCase):
       assert software.describe(device)["before"] == before
       assert do(device, "go_back", {}) is None
       go_back.assert_not_called()
-      requests.do_at_last(device, "go_back")
+      this.do(device, "go_back")
       go_back.assert_called_once()
       self.params.put_bool("IsOffroad", False, block=True)
       device = this_device(self.params)
       assert do(device, "go_back", {}) == ONLY_OFF
-      requests.do_at_last(device, "go_back")
+      this.do(device, "go_back")
       go_back.assert_called_once()

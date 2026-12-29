@@ -3,7 +3,7 @@ import operator
 import platform
 
 from opendbc.car.structs import car
-from openpilot.astralpilot.processes import procs as own_procs
+from openpilot.astralpilot.processes import add_reasons, procs as own_procs
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC, COMMA_HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
@@ -124,5 +124,6 @@ procs = [
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),
 ]
 procs += own_procs
+add_reasons(procs)
 
 managed_processes = {p.name: p for p in procs}

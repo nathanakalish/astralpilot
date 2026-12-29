@@ -5,6 +5,7 @@
     {"BridgePid", {PERSISTENT, INT}},
     {"BridgeState", {PERSISTENT | DONT_LOG, JSON}},
     {"LaneCentering", {PERSISTENT, BOOL, "0"}},
+    {"LookAround", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"MapList", {CLEAR_ON_MANAGER_START, BOOL}},
     {"MapRegions", {PERSISTENT, JSON}},
     {"MapState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},

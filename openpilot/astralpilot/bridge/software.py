@@ -54,7 +54,7 @@ def describe(device: Device) -> dict:
     "state": state,
     "progress": doing.capitalize() if state == "busy" else None,
     "update": update,
-    "before": updates.version_before(),  # the version it can go back to
+    "before": updates.version_before(),  # the version it can go back to, see device.py
     "undone": updates.undone(params),  # an update that was taken back
     "locked": None if device.off else ONLY_OFF,
   }
@@ -79,8 +79,6 @@ def follow(device: Device, step: str, values: dict) -> str | None:
   now, params = describe(device), device.params
   if now["state"] == "busy":
     return NOT_NOW
-  if step == "go_back":
-    return None if now["before"] is not None else "There is no version to go back to"
   if step == "install":
     return None if now["state"] == "ready" else "There is nothing to install"
   if not system_time_valid():
@@ -102,8 +100,3 @@ def restart(device: Device) -> None:
   """Into the update. Asked again at the last moment: the car may have been started"""
   if device.off:
     device.params.put_bool("DoReboot", True, block=True)
-
-
-def go_back(device: Device) -> None:
-  if device.off:
-    updates.go_back()

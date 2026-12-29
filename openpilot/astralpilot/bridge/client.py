@@ -10,12 +10,14 @@ import gzip
 import hashlib
 import http.client
 import json
+import math
+import mmap
 import re
 import socket
 import ssl
 import struct
 from collections.abc import Callable, Iterable
-from typing import Self
+from typing import NamedTuple, Self
 from urllib.parse import parse_qs, urlsplit
 
 CONNECT_TIMEOUT = 5  # s, for each address
@@ -36,6 +38,13 @@ class Full(Unreachable):
 
 class NotPaired(Exception):
   """The bridge doesn't know this device, or not any more"""
+
+
+class Want(NamedTuple):
+  """A file the bridge asks for"""
+  name: str
+  offset: int
+  cellular: bool = False  # also over a metered connection: somebody asked for just this one
 
 
 @dataclasses.dataclass
@@ -140,7 +149,7 @@ class Bridge:
       answer = answer if isinstance(answer, dict) else {}
     except (OSError, http.client.HTTPException, ValueError) as e:
       self.give_up()
-      if reused and path in ("/sync", "/state"):  # the bridge ends a connection nobody used for a while. Saying these twice does no harm
+      if reused and path in ("/sync", "/state", "/live"):  # the bridge ends a connection nobody used for a while. Saying these twice does no harm
         return self.call(method, path, body, headers, timeout)
       raise Unreachable(str(e)) from e
     if response.status == 401:
@@ -159,16 +168,18 @@ class Bridge:
       case _:
         raise Unreachable(f"answered {status}")
 
-  def sync(self, files: Iterable[tuple[str, int]] | None, metered: bool = False) -> tuple[list[str], list[tuple[str, int]]]:
-    """Says which files are here, None for the same as last time. Returns (names the bridge has, (name, offset) of those it wants, none while metered)"""
+  def sync(self, files: Iterable[tuple[str, int]] | None, metered: bool = False, videos: dict | None = None) -> tuple[list[str], list[Want]]:
+    """Says which files are here, None for the same as last time, and the same for full videos. Returns (names the bridge has, what it wants)"""
     body: dict = {"software": self.software, "metered": metered}
     if files is not None:
       body["files"] = [{"name": name, "size": size} for name, size in files]
+    if videos is not None:
+      body["videos"] = videos
     status, answer = self.call("POST", "/sync", gzip.compress(json.dumps(body).encode()), {"Content-Type": "application/json", "Content-Encoding": "gzip"})
     if status != 200:
       raise Unreachable(f"answered {status}")
     try:
-      return list(answer["have"]), [(w["name"], w["offset"]) for w in answer["want"]]
+      return list(answer["have"]), [Want(w["name"], w["offset"], w.get("cellular") is True) for w in answer["want"]]
     except (KeyError, TypeError) as e:
       raise Unreachable("an answer that makes no sense") from e
 
@@ -194,12 +205,31 @@ class Bridge:
         return what, values
     return None
 
+  def live(self, now: dict) -> float | None:
+    """How the device is, see live.py. Returns in how many seconds the bridge wants to hear it again"""
+    status, answer = self.call("PUT", "/live", json.dumps(now).encode(), {"Content-Type": "application/json"}, SOON)
+    if status == 404:  # an older bridge doesn't want to know
+      return math.inf
+    if status != 200:
+      raise Unreachable(f"answered {status}")
+    match answer.get("again"):
+      case int(again) | float(again):
+        return again
+    return None
+
+  def picture(self, camera: str, jpeg: bytes) -> bool:
+    """Whether somebody still looks"""
+    status, answer = self.call("PUT", f"/picture?camera={camera}", jpeg, {"Content-Type": "image/jpeg"}, SOON)
+    if status != 200:
+      raise Unreachable(f"answered {status}")
+    return answer.get("go_on") is True
+
   def answer(self, name: str, refused: str | None) -> bool:
     """False if it comes too late: nobody waits for it any more"""
     status, _ = self.call("POST", f"/requests/{name}/result", json.dumps({"refused": refused}).encode(), {"Content-Type": "application/json"}, SOON)
     return status == 204
 
-  def send(self, name: str, data: bytes, offset: int, keep_going: Callable[[], bool] = lambda: True) -> bool:
+  def send(self, name: str, data: bytes | mmap.mmap, offset: int, keep_going: Callable[[], bool] = lambda: True) -> bool:
     """The file from offset on. True if the bridge has all of it now. If not, the next sync says what is missing"""
     if offset >= len(data):  # it arrived before, and the bridge is still checking it
       return False

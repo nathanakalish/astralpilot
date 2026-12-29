@@ -4,10 +4,12 @@ A daemon, as athenad: it runs from the moment a code was scanned until the pairi
 """
 import contextlib
 import hashlib
+import mmap
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 
 from openpilot.astralpilot.bridge.client import Bridge, Full, NotPaired, Pairing, Unreachable, parse_code
@@ -23,6 +25,7 @@ from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 
 SEGMENT = re.compile(r"([0-9a-f]{8}--[0-9a-f]{10})--\d+")
 FILES = ("qlog.zst", "qcamera.ts", "rlog.zst")
+VIDEOS = ("fcamera.hevc", "ecamera.hevc")  # the road cameras in full quality, about 40 MB a minute each: only the minutes somebody asks for
 HANDED_OVER = "user.bridge"  # on a file: which bridge has it
 SYNC = 60  # s
 RETRY = (10, 30, 60)  # s
@@ -36,12 +39,34 @@ def hardware_id(serial: str) -> str:
   return hashlib.sha256(f"astralpilot bridge {serial}".encode()).hexdigest()[:32]
 
 
+def by_drive(videos: Iterable[str]) -> dict[str, dict[str, str]]:
+  """In few words, because it goes over the air: {"0000002a--1f3c5e7a9b": {"fcamera.hevc": "0-14,17"}}"""
+  minutes: dict[str, dict[str, list[int]]] = {}
+  for path in videos:
+    folder, _, name = path.partition("/")
+    drive, _, minute = folder.rpartition("--")
+    minutes.setdefault(drive, {}).setdefault(name, []).append(int(minute))
+  return {drive: {name: ranges(sorted(numbers)) for name, numbers in sorted(files.items())} for drive, files in sorted(minutes.items())}
+
+
+def ranges(numbers: list[int]) -> str:
+  """[0, 1, 2, 5] is "0-2,5\""""
+  parts: list[list[int]] = []
+  for n in numbers:
+    if parts and parts[-1][1] == n - 1:
+      parts[-1][1] = n
+    else:
+      parts.append([n, n])
+  return ",".join(f"{a}" if a == b else f"{a}-{b}" for a, b in parts)
+
+
 class Link:
   def __init__(self, params: Params, root: Path, clock: Callable[[], float] = time.monotonic):
     self.params, self.root, self.clock = params, root, clock
     self.bridge: Bridge | None = None
     self.requests: Requests | None = None
     self.told: dict[str, int] | None = None  # the files the bridge knows we have, None if it has to hear all of them
+    self.told_videos: dict | None = None
     self.metered = Metering(clock)
     saved = params.get("BridgeState")
     self.shown: dict | None = saved if isinstance(saved, dict) else None  # when it was last heard from is still true after a restart
@@ -96,15 +121,15 @@ class Link:
       self.bridge.close()
     if self.requests is not None:
       self.requests.stop()
-    self.bridge, self.requests, self.told, self.failures = None, None, None, 0
+    self.bridge, self.requests, self.told, self.told_videos, self.failures = None, None, None, None, 0
 
   # Drives
 
-  def recorded(self, mark: bytes) -> dict[str, int]:
-    """Finished files that the bridge doesn't have, with their sizes"""
+  def recorded(self, mark: bytes) -> tuple[dict[str, int], set[str]]:
+    """Finished files that the bridge doesn't have, with their sizes, and all full videos that are here"""
     folders = [d for d in listdir_by_creation(str(self.root)) if SEGMENT.fullmatch(d)]
     newest = folders[-1].rpartition("--")[0] if folders else ""
-    found = {}
+    found, videos = {}, set()
     for folder in folders:
       with contextlib.suppress(OSError):  # the deleter may be faster
         stats = {entry.name: entry.stat() for entry in os.scandir(self.root / folder)}
@@ -113,7 +138,8 @@ class Link:
         for name in FILES:
           if name in stats and stats[name].st_size > 0 and getxattr(str(self.root / folder / name), HANDED_OVER) != mark:
             found[f"{folder}/{name}"] = stats[name].st_size
-    return found
+        videos |= {f"{folder}/{name}" for name in VIDEOS if name in stats and stats[name].st_size > 0}
+    return found, videos
 
   def being_written(self, stats: dict[str, os.stat_result], in_newest_drive: bool) -> bool:
     """A lock stands next to files loggerd writes. When the power goes it stays behind"""
@@ -139,7 +165,7 @@ class Link:
       cloudlog.warning(f"bridge: {e or type(e).__name__}")
       self.next_sync = self.clock() + RETRY[min(self.failures, len(RETRY) - 1)]
       self.failures += 1
-      self.told = None  # who knows whether it heard the last list
+      self.told = self.told_videos = None  # who knows whether it heard the last list
       full = isinstance(e, Full)
       if full or self.failures > 1:  # not for a hiccup
         self.show("full" if full else "unreachable", **{k: v for k, v in (self.shown or {}).items() if k in ("files", "bytes", "seen")})
@@ -151,30 +177,32 @@ class Link:
 
   def sync(self, bridge: Bridge) -> None:
     mark = bridge.pairing.fingerprint[:16].encode()
-    files = self.recorded(mark)
-    have, want = bridge.sync(None if files == self.told else files.items(), self.metered())
+    files, videos = self.recorded(mark)
+    minutes = by_drive(videos)
+    have, want = bridge.sync(None if files == self.told else files.items(), self.metered(), None if minutes == self.told_videos else minutes)
     self.next_sync = self.clock() + SYNC
-    self.told = files
+    self.told, self.told_videos = files, minutes
     for name in files.keys() & have:  # only what we asked about: a name is a path here
       self.handed_over(name, mark)
     self.connected(files)
 
-    def keep_going() -> bool:
-      return self.clock() < self.next_sync and not self.metered() and self.params.get("BridgeLink") is not None
+    def keep_going(cellular: bool = False) -> bool:
+      return self.clock() < self.next_sync and (cellular or not self.metered()) and self.params.get("BridgeLink") is not None
 
     sent, last_shown = 0, self.clock()
-    for name, offset in want:
-      if not keep_going():
+    for name, offset, cellular in want:
+      if not keep_going(cellular):
         break
-      if name not in files:
+      if name not in files and name not in videos:
         continue
       try:
-        data = (self.root / name).read_bytes()
-      except OSError:  # the deleter was faster
+        with open(self.root / name, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+          if not bridge.send(name, data, offset, partial(keep_going, cellular)):
+            continue
+      except (OSError, ValueError):  # the deleter was faster
         continue
-      if not bridge.send(name, data, offset, keep_going):
-        continue
-      self.handed_over(name, mark)
+      if name in files:
+        self.handed_over(name, mark)
       sent += 1
       if self.clock() - last_shown > REFRESH:
         last_shown = self.clock()

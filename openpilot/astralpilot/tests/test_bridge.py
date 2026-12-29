@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from openpilot.astralpilot.bridge import client, link, network, requests, settings, software
-from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, parse_code
+from openpilot.astralpilot.bridge.client import Bridge, Pairing, Unreachable, Want, parse_code
 from openpilot.astralpilot.bridge.link import HANDED_OVER, Link, hardware_id
 from openpilot.astralpilot.bridge.requests import Requests, do, this_device
 from openpilot.astralpilot.bridge.settings import ONLY_OFF
@@ -79,6 +79,12 @@ class SmallBridge(http.server.ThreadingHTTPServer):
     self.take_takes = 0.0  # s
     self.quiet_too_long = False  # hang up after a state, as after 90 s without another
     self.results: list[dict] = []
+    self.live: list[dict] = []
+    self.again: float | None = 2
+    self.pictures: list[tuple[str, bytes]] = []
+    self.go_on = -1  # so many pictures are enough
+    self.videos: dict = {}
+    self.want_too: list[dict] = []  # full videos somebody asked for
     self.fail_with = 0  # answer everything with this
     self.refuse: dict[str, int] = {}  # these files get this status
     self.cut = -1  # close the connection after so many puts
@@ -129,7 +135,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
       if "files" in asked:
         b.listed = {f["name"]: f["size"] for f in asked["files"]}
       have = [n for n in b.listed if n in b.kept]
+      b.videos = asked.get("videos", b.videos)
       want = [{"name": n, "offset": len(b.parts.get(n, b""))} for n in b.listed if n not in b.kept][:0 if asked["metered"] else 100]
+      want += [w for w in b.want_too if w["name"] not in b.kept and (w.get("cellular") or not asked["metered"])]
       return self.answer(200, {"have": have, "want": want})
     if self.path == "/link/v1/state":
       if status := b.refuse.get("state"):
@@ -137,6 +145,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
       b.states.append(json.loads(body))
       self.close_connection = b.quiet_too_long and not self.waits
       return self.answer(204)
+    if self.path == "/link/v1/live":
+      b.live.append(json.loads(body))
+      return self.answer(200, {} if b.again is None else {"again": b.again})
+    if self.path.startswith("/link/v1/picture"):
+      b.pictures.append((self.path.partition("?")[2], body))
+      return self.answer(200, {"go_on": len(b.pictures) != b.go_on})
     if self.path == "/link/v1/requests":
       self.waits = True
       time.sleep(0 if b.asked else 0.1)
@@ -439,7 +453,7 @@ class TestLink(BridgeTest):
   def test_names_we_did_not_ask_about(self):
     self.record()
     link_ = self.link()
-    with mock.patch.object(Bridge, "sync", lambda *_: (["../../etc/passwd"], [("/dev/zero", 0), ("../secret", 0)])), \
+    with mock.patch.object(Bridge, "sync", lambda *_: (["../../etc/passwd"], [Want("/dev/zero", 0), Want("../secret", 0)])), \
          mock.patch.object(link, "setxattr") as mark:
       link_.step()
     assert not mark.called and self.bridge.puts == []

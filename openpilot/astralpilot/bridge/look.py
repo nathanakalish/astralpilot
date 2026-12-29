@@ -1,0 +1,139 @@
+"""Pictures of what the road cameras see, while the car is parked and somebody looks at them over the bridge. Never the cabin camera.
+
+The cameras start for it, by LookAround (see processes.py), and stop when nobody looks any more, when the car is started, and after a while in any case: they
+draw on the car's battery.
+"""
+import io
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+
+from msgq.visionipc import VisionIpcClient
+from openpilot.astralpilot.bridge.client import Bridge, NotPaired, Unreachable
+from openpilot.astralpilot.bridge.settings import ONLY_OFF, Device
+from openpilot.astralpilot.metering import Metering
+from openpilot.cereal import log, messaging
+from openpilot.cereal.visionipc import VisionStreamType
+from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
+
+CAMERAS = {"road": VisionStreamType.VISION_STREAM_NARROW_ROAD, "wide": VisionStreamType.VISION_STREAM_WIDE_ROAD}
+LONGEST = 10 * 60  # s after somebody has asked
+START = 20.0  # s for the cameras to give a picture
+SETTLE = 40  # frames until the exposure is right
+FAILURES = 3  # in a row that the bridge doesn't take
+LOW_BATTERY = 11.8  # V
+ThermalStatus = log.DeviceState.ThermalStatus
+
+
+def shrink(plane: np.ndarray, by: int) -> np.ndarray:
+  """The mean of each square of by times by"""
+  height, width = plane.shape[0] // by * by, plane.shape[1] // by * by
+  total = np.zeros((height // by, width // by), dtype=np.uint16)
+  for row in range(by):  # five times as fast on the device as one sum over all of it
+    for column in range(by):
+      total += plane[row:height:by, column:width:by]
+  return (total // by**2).astype(np.uint8)
+
+
+def to_jpeg(buf: Any, by: int, quality: int) -> bytes:
+  """buf: NV12, as the cameras give it. by: 2 or more, for a picture with that much less of each side"""
+  from PIL import Image
+  data = np.frombuffer(buf.data, dtype=np.uint8)
+  y = data[:buf.uv_offset].reshape(-1, buf.stride)[:buf.height, :buf.width]
+  uv = data[buf.uv_offset:buf.uv_offset + buf.stride * (buf.height // 2)].reshape(-1, buf.stride)[:, :buf.width]
+  planes = [shrink(y, by), *(shrink(uv[:, i::2], by // 2) for i in (0, 1))]
+  height, width = (min(p.shape[i] for p in planes) for i in (0, 1))
+  out = io.BytesIO()
+  Image.merge("YCbCr", [Image.fromarray(p[:height, :width]) for p in planes]).save(out, "JPEG", quality=quality)
+  return out.getvalue()
+
+
+class Look:
+  def __init__(self, params: Params, bridge: Callable[[], Bridge], clock: Callable[[], float] = time.monotonic):
+    self.params, self.bridge, self.clock = params, bridge, clock
+    self.metered = Metering(clock)
+    self.lock = threading.Lock()
+    self.camera = "road"
+    self.until = 0.0
+    self.thread: threading.Thread | None = None
+
+  def start(self, device: Device, values: dict) -> str | None:
+    """Returns why not"""
+    if values.get("camera") not in CAMERAS:
+      return "There is no such camera"
+    if not device.off:
+      return ONLY_OFF
+    if (problem := self.problem()) is not None:
+      return problem
+    with self.lock:
+      self.camera, self.until = values["camera"], self.clock() + LONGEST
+      if self.thread is None:
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+    return None
+
+  def problem(self) -> str | None:
+    sm = messaging.SubMaster(["deviceState", "peripheralState"])
+    end = time.monotonic() + 2
+    while not all(sm.seen.values()) and time.monotonic() < end:
+      sm.update(100)
+    if sm.seen["deviceState"] and sm["deviceState"].thermalStatus >= ThermalStatus.overheated:
+      return "This device is too warm right now"
+    if sm.seen["peripheralState"] and 5 < sm["peripheralState"].voltage / 1000 < LOW_BATTERY:
+      return "The car's battery is low"
+    return None
+
+  def stop(self) -> None:
+    self.until = 0.0
+
+  def wanted(self) -> bool:
+    return self.clock() < self.until and self.params.get_bool("IsOffroad")
+
+  def run(self) -> None:
+    bridge = self.bridge()
+    try:
+      while True:
+        self.params.put_bool("LookAround", True, block=True)
+        try:
+          self.send_pictures(bridge)
+        except NotPaired:
+          self.stop()
+        except Exception:
+          cloudlog.exception("bridge: pictures")
+          self.stop()
+        with self.lock:  # somebody may have asked again a moment ago
+          if not self.wanted():
+            self.params.put_bool("LookAround", False, block=True)
+            self.thread = None
+            return
+    finally:
+      bridge.close()
+
+  def send_pictures(self, bridge: Bridge) -> None:
+    camera, client, failures, started = "", None, 0, self.clock()
+    while self.wanted():
+      began, metered = self.clock(), self.metered()
+      if client is None or camera != self.camera:
+        camera = self.camera
+        client = VisionIpcClient("camerad", CAMERAS[camera], True)
+      buf = client.recv(500) if client.is_connected() or client.connect(False) else None
+      if buf is None or client.frame_id < SETTLE:
+        if buf is None and began - started > START:
+          cloudlog.error("bridge: no pictures from the camera")
+          return self.stop()
+        time.sleep(0.1)
+        continue
+      started = began
+      try:
+        go_on = bridge.picture(camera, to_jpeg(buf, 4 if metered else 2, 60 if metered else 75))
+        failures = 0
+      except Unreachable:
+        go_on, failures = True, failures + 1
+      if not go_on or failures >= FAILURES:
+        return self.stop()
+      time.sleep(max((3.0 if metered else 1.0) - (self.clock() - began), 0.05))
+    return None
