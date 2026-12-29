@@ -78,7 +78,7 @@ class SpeedLimitSign:
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, WIDTH, HEIGHT), 0.18, 8, white)
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(x + 3, y + 3, WIDTH - 6, HEIGHT - 6), 0.14, 8, 2, black)
     if self.kmh:
-      number = (36, 19) if self.limit < 100 else (28, 23)
+      number = (36, 19) if self.limit < 100 else (25, 25)
       lines = (("MAXIMUM", self._semi_bold, 9, 10), (str(self.limit), self._bold, *number), ("km/h", self._semi_bold, 14, 54))
     else:
       number = (36, 31) if self.limit < 100 else (28, 35)
