@@ -2,7 +2,8 @@
 says that something didn't work, stays as it is: this goes by what is said, not by the sound, because some warnings use the same ones.
 
 The car can also end cruise by itself, and that has to be heard. It says no more than that cruise is off, and says so a moment before the driver's brake shows.
-So that chime waits: with a foot on the brake it was the driver, without one it comes. A cancel button looks the same as the car doing it, so it is heard too.
+So that chime waits: with a foot on the brake it was the driver, without one it comes. A cancel button that openpilot hears of is the driver, too, and there is
+nothing to wait for. One it doesn't hear of looks the same as the car doing it, so that is heard.
 When its main switch goes off, that is always heard: the steering ends with it, which the brake doesn't do.
 """
 import time

@@ -8,7 +8,7 @@ everything around it. What is added, in the order it happens:
                             roll_up.py            closes up behind a stopping car in one go
   the model's request       lead_follow.py        may be exceeded to close a gap,
                             open_road.py          to reach the set speed,
-                            launch.py             and to pull away
+                            launch.py             and to pull away. None of that while the driver signals for a turn
   the lowest of the three   early_brake.py        a little more, sooner, behind a lead braking to a stop
                             stop_guard.py         never weaker than stopping with room takes
                             plan_brake.py         enough for a stop the model plans with no car ahead
@@ -31,6 +31,7 @@ from openpilot.astralpilot.driving.open_road import DriverGo, OpenRoad
 from openpilot.astralpilot.driving.plan_brake import PlanBrake
 from openpilot.astralpilot.driving.roll_up import RollUp
 from openpilot.astralpilot.driving.soft_stop import SoftStop
+from openpilot.astralpilot.driving.steering import BLINKER_SPEED
 from openpilot.astralpilot.driving.stop_guard import StopGuard
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
@@ -43,6 +44,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import Longi
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 
 FOLLOW_RATE = 1.5  # m/s^3: lead_follow.py goes by the camera's lead speed, which jumps from frame to frame
+SIGNAL_RATE = 2.0  # share of the allowances per s, to none with one blinker on under BLINKER_SPEED, and back
 BAD_FRAMES = 10  # this many frames with a bad number in 1 s and the plan is invalid: the driver gets an alert and the car back
 
 
@@ -71,6 +73,7 @@ class LongitudinalPlanner(commas.LongitudinalPlanner):
     self.plan_brake = PlanBrake(dt)
     self.soft_stop = SoftStop(dt)
     self.follow_allowance = 0.0
+    self.allowed = 1.0  # share of what may be added to the model's request
     self.a_mpc_start = init_a  # where the MPC goes on from
     self.last_request = init_a  # the lowest of the three, before the helpers that brake more
     self.last_stop = False
@@ -165,9 +168,12 @@ class LongitudinalPlanner(commas.LongitudinalPlanner):
     # ***** what is allowed over the model's request, and what the MPC's becomes *****
     follow = lead_follow_allowance(personality, lead, v_ego, a_model, model.action.shouldStop, curve_offset, CS.steeringAngleDeg)
     self.follow_allowance = float(np.clip(follow, self.follow_allowance - FOLLOW_RATE * self.dt, self.follow_allowance + FOLLOW_RATE * self.dt))
-    a_model += max(self.follow_allowance,
-                   self.open_road.update(personality, model, lead, v_ego, model.action.desiredAcceleration, curve_offset, go),
-                   self.launch.update(personality, model, v_ego, curve_offset, CS.steeringAngleDeg))
+    # Turning off the road, the car ahead goes on and leaves the picture: to them that is a road that has become free. The model knows about the turn
+    signals = CS.leftBlinker != CS.rightBlinker and v_ego < BLINKER_SPEED
+    self.allowed = float(np.clip(self.allowed + (-SIGNAL_RATE if signals else SIGNAL_RATE) * self.dt, 0.0, 1.0))
+    a_model += self.allowed * max(self.follow_allowance,
+                                  self.open_road.update(personality, model, lead, v_ego, model.action.desiredAcceleration, curve_offset, go),
+                                  self.launch.update(personality, model, v_ego, curve_offset, CS.steeringAngleDeg))
     a_mpc = self.gap_hold.update(personality, leads, v_ego, get_target_gap(personality, v_ego), a_mpc)
     a_mpc = self.roll_up.update(personality, leads, v_ego, a_mpc)
     if self.mpc.failed:

@@ -29,7 +29,7 @@ PERSONALITIES = (Personality.aggressive, Personality.standard, Personality.relax
 class SubMaster(dict):
   """The messages of one frame. bad: numbers to put in place of the right ones"""
   def __init__(self, bad=None, v_ego=15.0, v_cruise=20.0, lead_d=40.0, v_lead=14.0, desired_accel=0.2, force_decel=False, personality=Personality.aggressive,
-               stop=False, state=LongCtrlState.pid, enabled=True, plan=None, yaw_rate=0.0):
+               stop=False, state=LongCtrlState.pid, enabled=True, plan=None, yaw_rate=0.0, blinkers=(False, False)):
     """lead_d None: no car ahead. plan: the speeds of the model's plan, steady without"""
     msgs = {s: messaging.new_message(s, valid=True) for s in SERVICES}
     bad = bad or {}
@@ -52,6 +52,7 @@ class SubMaster(dict):
       r.dRel, r.vLead, r.aLeadK = bad.get('d', lead_d), bad.get('v_lead', v_lead), bad.get('a_lead', 0.0)
     c = msgs['carState'].carState
     c.vEgo, c.aEgo, c.vCruise = v_ego, bad.get('a_ego', 0.0), float(bad.get('v_cruise', v_cruise) * CV.MS_TO_KPH)
+    c.leftBlinker, c.rightBlinker = blinkers
     msgs['controlsState'].controlsState.longControlState, msgs['controlsState'].controlsState.forceDecel = state, force_decel
     msgs['selfdriveState'].selfdriveState.enabled, msgs['selfdriveState'].selfdriveState.personality = enabled, personality
     super().__init__({s: getattr(msg.as_reader(), s) for s, msg in msgs.items()})
@@ -327,6 +328,31 @@ class TestEveryHelperCounts(OpenpilotTestCase):
     with mock.patch.object(planner_module, "lead_follow_allowance", lambda *_: 0.0):
       without = self.ask(**scene)
     assert self.ask(**scene) > without + 0.15
+
+  def test_nothing_on_top_while_turning(self):
+    """With a blinker on the car ahead may go on where this one turns off, and what looks like a free road isn't one. As on a right turn at 17 mph, as the
+    lead went from 13 m to 55 m: the model wanted 0.8 m/s^2 and got 1.7"""
+    follow = {'v_ego': 7.7, 'v_cruise': 22.0, 'lead_d': 13.5, 'v_lead': 7.7, 'desired_accel': 0.7, 'plan': lambda t: 7.7 + 0.5 * t}
+    gone = follow | {'lead_d': None}
+
+    def bare(planner):
+      planner.open_road.update = planner.launch.update = lambda *_: 0.0
+    model = self.ask(bare, **gone, first=follow)
+    assert self.ask(**gone, first=follow) > model + 0.5
+    for blinkers in ((True, False), (False, True)):
+      assert abs(self.ask(**gone, first=follow, blinkers=blinkers) - model) < 1e-6
+    assert self.ask(**gone, first=follow, blinkers=(True, True)) > model + 0.5, "hazard lights are no turn"
+    fast = {'v_ego': 12.0, 'v_cruise': 22.0, 'lead_d': None, 'desired_accel': 0.1}
+    assert abs(self.ask(**fast, blinkers=(True, False)) - self.ask(**fast)) < 1e-6, "a lane change"
+
+  def test_what_is_added_goes_and_comes_evenly(self):
+    planner, scene = make_planner(), {'v_ego': 7.7, 'v_cruise': 22.0, 'lead_d': None, 'desired_accel': 0.7, 'plan': lambda t: 7.7 + 0.5 * t}
+    asked = []
+    for blinkers, frames in (((False, False), 60), ((True, False), 40), ((False, False), 60)):
+      for _ in range(frames):
+        planner.update(SubMaster(**scene, blinkers=blinkers))
+        asked.append(planner.output_a_target)
+    assert np.max(np.abs(np.diff(asked[40:]))) < 0.12 and asked[99] < asked[59] - 0.5 and abs(asked[-1] - asked[59]) < 0.05
 
   def test_launch_jerk(self):
     scene = {'v_ego': 0.5, 'v_cruise': 15.0, 'lead_d': None, 'desired_accel': 2.0, 'plan': lambda t: 0.5 + 2 * t, 'frames': 8,

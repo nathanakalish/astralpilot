@@ -19,7 +19,7 @@ Astralpilot 0.1 (2026-12-26)
 * More on the bridge: where the car is, how the device is doing, and what the road cameras see right now. While the car is off, it can also restart the device and reset its calibration. Full-quality video is sent when you ask for a minute of it
 * Cabin camera view: see inside your car live from the bridge, only while parked or always. It's off until you turn it on, which only works on the comma itself, and the video isn't saved
 * A comma connect switch in the network settings. When it's off, nothing is uploaded to comma, and the device doesn't check in with your comma account. It's on by default, as in openpilot
-* Quiet mode: no chimes when Astralpilot engages or disengages. Warnings stay at full volume
+* Quiet mode: no chimes when Astralpilot engages or disengages. Warnings stay at full volume, and so does the chime when the car turns cruise off by itself
 * An update that doesn't start is taken back by itself, and in the software settings you can go back to the version from before the last update
 * An About page at the end of the settings
 * Three mistakes in openpilot put right: video you bookmark is now really deleted last, the car's own location recovers within seconds after a sensor was wrong for a moment, and a setting saved by another version can't keep the screen from starting
