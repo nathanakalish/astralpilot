@@ -1,11 +1,14 @@
+import random
 from types import SimpleNamespace as NS
 
 from openpilot.astralpilot import driving
-from openpilot.astralpilot.driving.limit_cruise import (ASK, AUTOMATIC, FORGET_T, HIGHEST, JUST_SET_T, OFF, OFFER_T, OFFSETS, OLD_T, QUESTION, RES, SET,
-                                                        SETTLE_T, Choice, Limit, LimitCruise, RoadLimit, SetSpeed)
+from openpilot.astralpilot.driving.limit_cruise import (ASK, AUTOMATIC, FORGET_T, HELD_T, HIGHEST, HOLD, JUST_SET_T, NO_HINT, OFF, OFFER_T,
+                                                        OFFSETS, OLD_T, PRESS, QUESTION, RES, SET, SETTLE_T, Choice, Limit, LimitCruise, RoadLimit,
+                                                        SetSpeed)
 from openpilot.astralpilot.driving.tests.near import approx
 from openpilot.cereal import messaging
 from opendbc.car.structs import car
+from opendbc.car.subaru.impreza_2020.low_set_speed import LowSetSpeed
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
@@ -15,11 +18,12 @@ ButtonType = car.CarState.ButtonEvent.Type
 
 
 class TheCars:
-  """Its own set speed: a tap goes to the next 5, SET takes the present speed when it switches cruise on, and it shows 0.2 s later. Never under 20"""
+  """Its own set speed: a tap goes to the next 5, a held button by 1, SET takes the present speed when it switches cruise on or the car is faster on the gas.
+  It shows 0.2 s later, and is never under 20"""
   def __init__(self):
     self.number, self.engaged, self.shown, self.t = 0, False, [0] * 20, 0.0
 
-  def step(self, button: int, was: int, v: float) -> int:
+  def step(self, button: int, was: int, v: float, gas: bool = False) -> int:
     self.t = self.t + DT_CTRL if button else self.t
     if button and not was:
       self.t = 0.0
@@ -27,8 +31,12 @@ class TheCars:
     if button and not self.engaged and self.t > 0.05:
       self.engaged = True
       self.number = max(round(v), 20) if button == SET or not self.number else self.number
-    if was and not button and self.counts:
-      self.number = max((-(-self.number // 5) - 1) * 5, 20) if was == SET else (self.number // 5 + 1) * 5
+    step = round((self.t - 0.77) / 0.75, 2)
+    if button and self.counts and step >= 0 and step % 1 == 0:
+      self.number = max(self.number + button, 20)
+    if was and not button and self.counts and step < 0:
+      down = round(v) if gas and v > self.number else max((-(-self.number // 5) - 1) * 5, 20)
+      self.number = down if was == SET else (self.number // 5 + 1) * 5
     self.shown = [*self.shown[1:], self.number]
     return self.shown[0]
 
@@ -46,7 +54,7 @@ class Drive:
     self.run(2.0)
 
   def step(self, button: int = 0) -> int:
-    shown = self.cars.step(button, self.button, self.v)
+    shown = self.cars.step(button, self.button, self.v, self.gas)
     events = [] if button == self.button else [(self.button, False)] if not button else [(button, True)]
     self.button = button
     self.n += 1
@@ -58,6 +66,7 @@ class Drive:
       self.cars.number, self.cars.engaged, self.cars.shown, shown = 0, False, [0] * 20, 0
     self.number = self.law.update(self.main, self.cars.engaged, shown, events, self.v, self.gas, self.calm, road,
                                   self.on_screen and self.law.offer is not None)
+    assert self.number <= shown or not self.cars.engaged, "the engine computer would switch cruise off"
     self.seen.append(self.number)
     return self.number
 
@@ -70,6 +79,16 @@ class Drive:
     self.run(seconds, button)
     return self.run(wait)
 
+  def set(self, most: int = 80) -> int:
+    """SET, and the car's own number is still up there from before"""
+    self.press(SET)
+    self.cars.number, self.cars.shown = most, [most] * 20
+    return self.run(0.1)
+
+  def beyond(self) -> int:
+    """RES held for one step"""
+    return self.press(RES, seconds=1.0)
+
   def brake(self) -> int:
     self.cars.engaged = False
     return self.run(1.0)
@@ -80,7 +99,7 @@ class Drive:
 
   @property
   def offered(self) -> int:
-    return self.law.offer.number if self.law.offer is not None else 0
+    return self.law.offer.number if self.law.offer is not None and not self.law.offer.more else 0
 
 
 class TestChoice(OpenpilotTestCase):
@@ -141,23 +160,23 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_automatic(self):
     d = Drive()
-    assert d.press(SET) == 35, "what the driver sets is what it is set to"
+    assert d.set() == 35, "what the driver sets is what it is set to"
     assert d.run(20.0) == 35
     assert d.drive_into(45.0) == 50 and d.law.by_map
     assert d.drive_into(25.0) == 30 and d.law.by_map
-    assert not d.offered and d.cars.number == 35, "the car's stays behind"
+    assert not d.offered and d.cars.number == 80, "the car's stays behind"
 
   def test_ask_first(self):
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     assert d.drive_into(25.0) == 30 and not d.offered, "slower by itself"
     assert d.drive_into(45.0) == 30 and d.offered == 50
     assert d.press(RES) == 50 and not d.offered and not d.law.by_map
-    assert d.press(RES) == 55, "from there on it is a tap as any other"
+    assert d.press(RES) == 50 and d.law.hint == HOLD, "that is what the limit allows"
 
   def test_no_answer(self):
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     assert d.offered == 50 and d.run(OFFER_T) == 35 and not d.offered
     assert d.press(RES) == 40, "too late for that: a tap"
@@ -165,19 +184,19 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_no(self):
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     assert d.press(SET) == 30 and not d.offered
 
   def test_answered_with_a_long_press(self):
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     assert d.press(RES, seconds=3.0) == 50
 
   def test_a_new_limit_ends_the_question(self):
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     assert d.offered == 50 and d.drive_into(55.0) == 35 and d.offered == 60
     assert d.drive_into(25.0) == 30 and not d.offered
@@ -185,7 +204,7 @@ class TestSetSpeed(OpenpilotTestCase):
   def test_a_press_that_is_no_answer(self):
     """They were at the buttons anyway, and can't have seen the question yet"""
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.limit = 45.0
     while not d.offered:
       d.step()
@@ -197,7 +216,7 @@ class TestSetSpeed(OpenpilotTestCase):
   def test_a_question_nobody_could_see(self):
     """A warning is on the screen"""
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.on_screen = False
     d.drive_into(45.0, 10.0)
     assert d.offered == 50 and d.press(RES) == 40, "a tap like any other"
@@ -206,7 +225,7 @@ class TestSetSpeed(OpenpilotTestCase):
     d.on_screen = True
     assert d.run(1.0) == 40 and d.press(RES) == 50
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.on_screen = False
     assert d.drive_into(45.0, FORGET_T - 1.0) == 35 and d.offered
     assert d.run(5.0) == 35 and not d.offered
@@ -218,22 +237,22 @@ class TestSetSpeed(OpenpilotTestCase):
     for _ in range(6):
       d.press(RES, wait=0.5)
       assert not d.offered
-    assert d.number == 65 and d.run(3.0) == 65 and not d.offered
+    assert d.number == 50 and d.run(3.0) == 50 and not d.offered and d.cars.number == 65
     d = Drive(AUTOMATIC, limit=30.0)
-    d.press(SET)
+    d.set()
     d.limit = 20.0
     d.run(3.0, RES)
     assert d.number > 35 and d.run(0.9) > 35 and d.run(0.3) == 25
 
   def test_no_while_it_waits_for_a_straight_road(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.calm = False
     assert d.drive_into(55.0) == 35 and d.press(SET) == 30 and d.press(SET) == 25
     d.calm = True
     assert d.run(60.0) == 25, "they have said how fast"
     d = Drive()
-    d.press(SET)
+    d.set()
     d.calm = False
     d.drive_into(55.0)
     assert d.press(RES) == 40
@@ -266,7 +285,7 @@ class TestSetSpeed(OpenpilotTestCase):
     """At the start of a drive the map takes a while"""
     for v, limit, offset in ((25.0, 25.0, 15), (50.0, 45.0, 0)):
       d = Drive(offset=offset, limit=None, v=v)
-      assert d.press(SET) == v and d.drive_into(limit, 20.0) == v
+      assert d.set() == v and d.drive_into(limit, 20.0) == v
       assert d.drive_into(35.0) == 35 + offset
 
   def test_a_big_drop_on_a_freeway(self):
@@ -285,9 +304,9 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_by_hand_until_the_limit_changes(self):
     d = Drive()
-    d.press(SET)
-    d.press(RES)
-    assert d.press(RES) == 45 and d.run(60.0) == 45
+    d.set()
+    assert d.press(RES) == 40 and d.beyond() == 41
+    assert d.press(RES) == 45 and d.run(60.0) == 45 and d.law.hint == NO_HINT
     d.drive_into(None)
     assert d.drive_into(35.0) == 45, "a gap in the map is no new limit"
     d.brake()
@@ -299,36 +318,41 @@ class TestSetSpeed(OpenpilotTestCase):
       d = Drive(offset=offset, limit=limit, v=v)
       assert d.press(SET) == v and d.drive_into(then, 20.0) == v, "SET means this speed"
     d = Drive(limit=55.0, v=25.0)
-    d.press(SET)
+    d.set()
     d.run(JUST_SET_T)
     assert d.drive_into(25.0) == 30
 
   def test_set_just_before_the_sign(self):
     d = Drive(offset=0)
-    d.press(SET)
+    d.set()
+    assert d.beyond() == 36
     for _ in range(3):
       d.press(RES, wait=0.5)
     assert d.number == 50 and d.drive_into(45.0) == 50, "no step back from what they have just asked for"
+    assert d.drive_into(55.0) == 55 and d.press(RES) == 55, "and with the next one it stops at the limit again"
     d = Drive(offset=0)
+    d.set()
+    assert d.beyond() == 36 and d.press(RES) == 40 and d.drive_into(45.0) == 45, "but all of the way"
+    d = Drive(offset=0, limit=35.0, v=30.0)
     d.press(SET)
-    assert d.press(RES) == 40 and d.drive_into(45.0) == 45, "but all of the way"
+    assert [d.press(RES, wait=0.5) for _ in range(5)][-1] == 35 and d.drive_into(45.0) == 45, "taps aren't for more than the limit"
     d = Drive(offset=5)
     d.press(SET)
     assert [d.press(SET) for _ in range(3)] == [30, 25, 20] and d.drive_into(25.0) == 20
     d = Drive(offset=5)
-    d.press(SET)
+    d.set()
     assert [d.press(SET) for _ in range(3)][-1] == 20
     d.run(JUST_SET_T)
     assert d.drive_into(25.0) == 30, "long ago"
     d = Drive(offset=5)
-    d.press(SET)
+    d.set()
     d.press(SET)
     assert d.drive_into(45.0) == 50, "slower, and then the limit goes up: that wasn't meant for it"
 
   def test_resume(self):
     """The limit has changed while cruise was off"""
     d = Drive()
-    d.press(SET)
+    d.set()
     d.brake()
     assert d.drive_into(45.0) == 35, "nothing changes while it is off"
     assert d.press(RES) == 50
@@ -336,7 +360,7 @@ class TestSetSpeed(OpenpilotTestCase):
     d.drive_into(25.0)
     assert d.press(RES) == 30
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.brake()
     d.drive_into(45.0)
     assert d.press(RES) == 35 and d.offered == 50
@@ -355,16 +379,17 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_resume_without_a_number(self):
     d = Drive()
-    assert d.press(RES) == 40, "at the present speed, and then at the limit"
+    assert d.press(RES) == 35 and d.law.hint == PRESS, "at the present speed, which is all the car's number allows"
+    assert d.press(RES) == 40
 
   def test_a_limit_that_is_found_later(self):
     d = Drive(limit=None)
-    assert d.press(SET) == 35 and d.run(20.0) == 35
+    assert d.set() == 35 and d.run(20.0) == 35
     assert d.drive_into(45.0) == 50
 
   def test_no_news(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     d.news = False
     d.limit = 25.0
@@ -374,7 +399,7 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_faster_only_on_a_straight_road(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.calm = False
     assert d.drive_into(45.0, 10.0) == 35
     d.calm = True
@@ -401,7 +426,7 @@ class TestSetSpeed(OpenpilotTestCase):
     d.brake()
     d.press(RES)
     assert set(d.seen[-250:]) == {30}
-    assert d.press(SET) == 25 and d.press(RES) == 30 and d.press(RES) == 35 and d.cars.number > 70
+    assert d.press(SET) == 25 and d.press(RES) == 30 and d.press(RES) == 30 and d.cars.number > 70
     # the setting: off, for a moment on the way to the next one, or for good
     for off in ("on the way", "paused", "a moment"):
       d = slow_street()
@@ -436,18 +461,26 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_off_and_back_at_the_cars_number(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
-    assert d.number == 50 and d.cars.number == 35
+    assert d.number == 50 and d.cars.number == 80
     d.law.wanted = Choice(OFF)
-    assert d.press(SET) == 45 and d.law.number == 45 and d.cars.number == 30
+    assert d.press(SET) == 45 and d.law.number == 45 and d.cars.number == 75
     d.brake()
     d.v = 52.0
     assert d.press(SET) == 52 and d.law.number == 0, "SET: from here on it is the car's"
+    assert d.press(RES) == 55 == d.cars.number and d.law.hint == NO_HINT
+    d = Drive()
+    d.press(SET)
+    d.drive_into(25.0)
+    d.law.wanted = Choice(OFF)
+    assert d.press(SET) == 25 and d.cars.number == 30
+    d.cars.number = 25
+    assert d.run(1.0) == 25 and d.law.number == 0, "or as soon as the two agree"
 
   def test_a_choice_while_cruise_is_on(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.law.wanted = Choice(OFF)
     d.run(0.5)
     d.law.wanted = Choice(ASK, 15)
@@ -455,7 +488,7 @@ class TestSetSpeed(OpenpilotTestCase):
     d.law.wanted = Choice(OFF)
     assert d.run(0.1) == 35 and not d.offered
     d = Drive(ASK)
-    d.press(SET)
+    d.set()
     d.law.wanted = Choice(AUTOMATIC, 5)
     assert d.drive_into(45.0) == 35 and d.offered == 50, "more by itself waits for the next RES"
     d.brake()
@@ -463,7 +496,7 @@ class TestSetSpeed(OpenpilotTestCase):
     # once around, as the button on the screen does, and back later on another road
     for there in (45.0, 65.0):
       d = Drive(limit=45.0, v=40.0)
-      d.press(SET)
+      d.set()
       for mode in (OFF, ASK, AUTOMATIC):
         d.law.wanted = Choice(mode, 5)
         d.run(1.0)
@@ -489,7 +522,7 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_another_choice_counts_from_the_next_resume(self):
     d = Drive(offset=0)
-    d.press(SET)
+    d.set()
     assert d.drive_into(45.0) == 45
     d.law.wanted = Choice(AUTOMATIC, 10, False)
     assert d.run(5.0) == 45
@@ -498,7 +531,7 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_held(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     assert d.press(RES, seconds=0.78 + 2.5 * 0.75) == 53
     assert d.press(SET, seconds=60.0) == 5
@@ -506,7 +539,7 @@ class TestSetSpeed(OpenpilotTestCase):
 
   def test_set_on_the_gas(self):
     d = Drive()
-    d.press(SET)
+    d.set()
     d.drive_into(45.0)
     d.v, d.gas = 57.0, True
     assert d.press(SET) == 57
@@ -521,12 +554,189 @@ class TestSetSpeed(OpenpilotTestCase):
     d = Drive()
     d.press(SET, wait=0.2)
     assert d.press(RES) == 40 and d.law.number == 40
+    for wait in (0.1, 0.2, 0.4, 0.7, 1.0, 2.0):
+      for v, at_most in ((35.0, 40), (43.0, 43)):
+        d = Drive(v=v)
+        d.press(SET, seconds=0.1, wait=0.1)
+        for _ in range(7):
+          d.press(RES, seconds=0.1, wait=wait)
+        assert d.run(5.0) == at_most == max(d.seen) and d.cars.number >= 70, f"{wait} their number for a faster road, and not for this one"
+        d.v = 30.0
+        assert d.drive_into(55.0) == 60 and d.law.hint == NO_HINT
     for wait in range(5, 90, 5):
       for taps in ((RES,), (SET,), (RES, RES), (SET, SET), (RES, SET)):
         d = Drive(ASK, limit=None)
         for button in (SET, *taps):
           d.press(button, seconds=0.1, wait=wait / 100)
         assert d.run(2.0) == d.cars.number, (wait, taps)
+
+
+class TestAtMostTheCars(OpenpilotTestCase):
+  """The engine computer switches cruise off for the rest of the drive when the car accelerates past its own set speed. Drive.step() looks at every frame"""
+  def test_the_limit_allows_more(self):
+    d = Drive()
+    assert d.press(SET) == 35 and d.run(15.0) == 35 and d.law.hint == NO_HINT
+    assert d.drive_into(45.0) == 35 and d.law.hint == PRESS and not d.offered
+    assert d.press(RES) == 40 and d.law.hint == PRESS and not d.law.by_map, "it stays up: there is more"
+    assert d.press(RES) == 45 and d.law.hint == PRESS
+    assert d.press(RES) == 50 == d.cars.number and d.law.hint == NO_HINT, "there"
+    assert d.press(RES) == 50 and d.law.hint == HOLD
+    assert d.run(HELD_T) == 50 and d.law.hint == NO_HINT
+    assert d.drive_into(25.0) == 30 and d.drive_into(45.0) == 50 and d.law.hint == NO_HINT, "from now on by itself"
+    assert d.drive_into(65.0) == 55 == d.cars.number and d.law.by_map and d.law.hint == PRESS, "as far as it goes"
+
+  def test_the_hint_goes(self):
+    d = Drive()
+    d.press(SET)
+    d.drive_into(45.0)
+    assert d.law.hint == PRESS and d.run(OFFER_T) == 35 and d.law.hint == NO_HINT
+    assert d.run(60.0) == 35 and d.law.hint == NO_HINT, "once"
+    assert d.press(RES) == 40 and d.law.hint == NO_HINT
+    for way_out in (lambda d: d.press(SET), lambda d: d.drive_into(25.0), lambda d: d.brake()):
+      d = Drive()
+      d.press(SET)
+      d.drive_into(45.0)
+      way_out(d)
+      assert d.law.hint == NO_HINT
+    assert d.press(RES) == 35 and d.law.hint == PRESS, "cruise is back on, and there still is more"
+
+  def test_held(self):
+    """RES held goes past the limit, which is meant. The way there may be long"""
+    d = Drive()
+    d.press(SET)
+    assert d.press(RES, seconds=0.78 + 7.5 * 0.75) == 43 and d.law.hint == NO_HINT
+    assert d.press(RES) == 45 and d.press(RES) == 50 and d.run(30.0) == 50
+    assert d.press(SET) == 45 and d.press(SET) == 40 and d.press(RES) == 40 and d.law.hint == HOLD, "back at the limit"
+
+  def test_ask_first(self):
+    d = Drive(ASK)
+    d.press(SET)
+    d.press(RES)
+    assert d.drive_into(25.0) == 30 and d.drive_into(55.0) == 30 and d.offered == 40, "as much as one press gives"
+    assert d.press(RES) == 40 and not d.offered and d.law.hint == PRESS
+    assert d.press(RES) == 45 and d.press(RES) == 50 and d.press(RES) == 55 and d.press(RES) == 60 and d.law.hint == NO_HINT
+
+  def test_a_limit_that_comes_back(self):
+    """What they do while it isn't known is for the car's number, too"""
+    d = Drive()
+    d.press(SET)
+    d.drive_into(None)
+    for _ in range(6):
+      d.press(RES)
+    assert d.number == 65 and d.law.hint == NO_HINT
+    assert d.drive_into(35.0) == 40 and d.law.by_map
+    d = Drive(limit=None)
+    d.press(SET, seconds=0.1, wait=0.1)
+    for _ in range(6):
+      d.press(RES, seconds=0.1, wait=0.1)
+    assert d.run(1.0) == 65 and d.drive_into(35.0) == 40
+    d = Drive()
+    d.press(SET)
+    assert d.press(RES) == 40 and d.beyond() == 41 and d.press(RES) == 45
+    d.drive_into(None)
+    assert d.press(RES) == 50 and d.drive_into(35.0) == 50, "they had gone past it before"
+    d = Drive(limit=65.0, v=65.0)
+    d.set()
+    for _ in range(4):
+      d.press(SET)
+    assert d.run(30.0) == 45
+    d.drive_into(None)
+    assert d.press(RES) == 50 and d.drive_into(65.0) == 50 == d.run(30.0), "rain, say: slower than the limit is still what they have chosen"
+    assert d.drive_into(55.0) == 60, "until there is another one"
+
+  def test_the_hints_are_true(self):
+    d = Drive()
+    d.set()
+    assert d.press(RES) == 40 and d.press(RES) == 40 and d.law.hint == HOLD
+    assert d.press(SET, wait=0.3) == 35 and d.law.hint == NO_HINT, "a tap would do"
+    assert d.press(RES, wait=0.3) == 40 and d.law.hint == NO_HINT
+    d.calm = False
+    d.limit = 55.0
+    d.run(0.2)
+    assert d.press(RES, wait=1.4) == 40 and d.law.by_limit == 60 and d.law.hint == NO_HINT
+
+  def test_set_on_the_gas_just_under_the_cars_number(self):
+    d = Drive(limit=50.0, v=55.0)
+    d.set(60)
+    d.v, d.gas = 58.0, True
+    assert d.press(SET) == 55 == d.cars.number and d.law.hint == HOLD, "to the car that was a tap down"
+    d.gas = False
+    assert d.beyond() == 56 and d.press(RES) == 60
+    d.v, d.gas = 63.0, True
+    assert d.press(SET) == 63 == d.cars.number and d.law.hint == NO_HINT
+
+  def test_res_held_right_after_set(self):
+    d = Drive(v=45.0)
+    d.press(SET, wait=0.2)
+    assert d.press(RES, seconds=2.6) == 48 and d.law.hint == NO_HINT and d.press(RES) == 50
+    d = Drive()
+    d.press(SET, seconds=0.1, wait=0.1)
+    for _ in range(6):
+      d.press(RES, seconds=0.1, wait=0.1)
+    assert d.press(RES, seconds=1.0) == 41 and d.cars.number > 60, "from the limit on, not from the car's number"
+
+  def test_taps_right_after_set_in_a_slow_street(self):
+    """With what gives the numbers under 20 between the car and this"""
+    for v, limit in ((12.0, 15.0), (8.0, 10.0), (18.0, 20.0)):
+      for wait in (0.15, 0.3, 0.5, 1.0):
+        d, low = Drive(offset=0, limit=limit, v=v), LowSetSpeed()
+        cars = d.cars.step
+
+        def step(button: int, was: int, v: float, gas: bool = False, cars=cars, low=low, d=d) -> int:
+          return low.update(True, d.cars.engaged, button == SET, button == RES, cars(button, was, v, gas), v * CV.MPH_TO_MS, gas)
+        d.cars.step = step
+        d.press(SET, seconds=0.1, wait=wait)
+        for _ in range(4):
+          d.press(RES, seconds=0.1, wait=wait)
+        assert d.run(2.0) == limit == max(d.seen), (v, wait, d.number)
+
+  def test_no_question_for_a_mile(self):
+    d = Drive(ASK, v=31.0)
+    d.press(SET)
+    d.run(JUST_SET_T)
+    assert d.drive_into(25.0) == 30 and d.cars.number == 31
+    assert d.drive_into(45.0) == 30 and not d.offered and d.law.hint == PRESS and d.press(RES) == 35
+
+  def test_the_car_missed_a_press(self):
+    d = Drive()
+    d.press(SET)
+    d.drive_into(65.0)
+    d.press(RES)
+    d.cars.number = 35
+    assert d.run(1.0) == 35 == d.law.number and d.press(RES) == 40
+
+  def test_anything(self):
+    """Hours of it: never past the car's number (step), and never faster without a press or another limit"""
+    for seed in range(40):
+      rng = random.Random(seed)
+      d = Drive(rng.choice((ASK, AUTOMATIC)), rng.choice(OFFSETS), rng.random() < 0.3, rng.choice((25.0, 35.0, 60.0)), rng.choice((25.0, 40.0, 65.0)))
+      quiet = 0.0
+      for _ in range(120):
+        what, before = rng.random(), d.number
+        if what < 0.4:
+          d.press(rng.choice((SET, RES)), rng.choice((0.05, 0.15, 0.4, 1.0, 2.5)), rng.choice((0.05, 0.2, 0.7, 1.5)))
+          quiet = 0.0
+        elif what < 0.6:
+          d.drive_into(rng.choice((None, 15.0, 25.0, 35.0, 45.0, 55.0, 65.0, 70.0)), rng.choice((0.5, 3.0)), rng.random() < 0.3)
+          quiet = 0.0
+        elif what < 0.7:
+          d.brake()
+        elif what < 0.8:
+          d.v, d.calm = rng.choice((15.0, 30.0, 45.0, 60.0, 75.0)), rng.random() < 0.7
+          quiet = 0.0
+        elif what < 0.83:
+          d.law.wanted = Choice(rng.choice((OFF, ASK, AUTOMATIC)), rng.choice(OFFSETS), rng.random() < 0.3)
+        elif what < 0.85:
+          d.main = False
+          d.run(0.3)
+          d.main = True
+        else:
+          seconds = rng.choice((1.0, 5.0, 15.0))
+          d.run(seconds)
+          assert quiet < 5.0 or d.number == before, seed
+          quiet += seconds
+        limit = d.law.by_limit
+        assert limit is None or d.law.hint != PRESS or d.number < limit, "nothing to go faster for"
 
 
 class TestInCard(OpenpilotTestCase):
@@ -589,6 +799,7 @@ class TestInCard(OpenpilotTestCase):
     assert self.run_for(3.0) == (50, 50)
     self.press(ButtonType.accelCruise)
     assert self.run_for(0.1) == (55, 55) and not self.out['astralpilotCruise'].byMap and not self.out['astralpilotCruise'].atLimit
+    assert self.out['astralpilotCruise'].hint == 'none'
     self.CS.steeringAngleDeg = 0.0
     assert self.run_for(3.0) == (60, 60) and self.out['astralpilotCruise'].atLimit
     self.say(45, freeway=True)
@@ -596,6 +807,14 @@ class TestInCard(OpenpilotTestCase):
     assert self.out['astralpilotCruise'].byMap and not self.out['astralpilotCruise'].atLimit
     self.press(ButtonType.decelCruise)
     assert self.run_for(0.1) == (50, 50) and self.out['astralpilotCruise'].offered == 0
+    self.press(ButtonType.accelCruise)
+    assert self.run_for(0.1) == (50, 50) and self.out['astralpilotCruise'].hint == 'holdToGoFaster'
+    assert self.out['astralpilotCruise'].carSetSpeed == approx(75 * CV.MPH_TO_MS)
+    self.CS.cruiseState.speed = 52 * CV.MPH_TO_MS
+    self.say(65)
+    assert self.run_for(3.0) == (52, 52)
+    cruise = self.out['astralpilotCruise']
+    assert cruise.hint == 'pressToGoFaster' and cruise.setSpeed == approx(52 * CV.MPH_TO_MS) and not cruise.offered and not cruise.atLimit
 
   def test_off_leaves_the_message_as_it_is(self):
     self.params.put("SpeedLimitCruise", OFF, block=True)

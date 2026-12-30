@@ -101,11 +101,12 @@ class TestSelfdrive(OpenpilotTestCase):
     pm, screen = messaging.PubMaster(['astralpilotCruise']), AlertManager()
     self.on, self.frame = True, 0
 
-    def ask(limit: float, now: float, offered: float, *others) -> tuple:
+    def ask(limit: float, now: float, offered: float, *others, hint: str = 'none') -> tuple:
       """What is on the screen a frame later"""
       msg = messaging.new_message('astralpilotCruise', valid=True)
       cruise = msg.astralpilotCruise
       cruise.speedLimit, cruise.setSpeed, cruise.offered = (v * CV.MPH_TO_MS for v in (limit, now, offered))
+      cruise.hint, cruise.carSetSpeed = hint, 65 * CV.MPH_TO_MS
       pm.send('astralpilotCruise', msg)
       self.own.update(self.CS, self.events, self.on, self.on, self.cruise, self.sm)
       self.frame += 1
@@ -119,6 +120,22 @@ class TestSelfdrive(OpenpilotTestCase):
     assert set(seen[:90]) == {AudibleAlert.prompt} and set(seen[110:]) == {AudibleAlert.none}, "once"
     assert ask(50, 65, 55) == ("Speed Limit 50", "Press SET - for 55 mph", AudibleAlert.prompt)
     assert ask(0, 40, 50)[0] == "New Speed Limit"
+    ask(70, 40, 0)
+    assert ask(70, 40, 50)[2] == AudibleAlert.prompt
+    for _ in range(150):
+      ask(70, 40, 50)
+    assert {ask(70, 50, 0, hint='pressToGoFaster')[2] for _ in range(100)} == {AudibleAlert.none}, "one sound for each limit"
+
+    # the limit allows more than the car's own set speed: one sound, and the same words while they press
+    assert ask(55, 40, 0, hint='pressToGoFaster') == ("Speed Limit 55", "Press RES + to go faster", AudibleAlert.prompt)
+    seen = [ask(55, 40 + 5 * (i // 100), 0, hint='pressToGoFaster') for i in range(300)]
+    assert {a[1] for a in seen} == {"Press RES + to go faster"} and {a[2] for a in seen[110:]} == {AudibleAlert.none}
+    ask(55, 60, 0)
+    assert ask(55, 60, 0) == nothing
+    # and an answer to a press doesn't sound
+    assert {ask(55, 60, 0, hint='holdToGoFaster') for _ in range(100)} == {("Top Speed 65", "Hold RES + to go faster now", AudibleAlert.none)}
+    ask(55, 60, 0)
+    assert ask(55, 60, 0) == nothing
     self.on = False
     ask(45, 40, 50)
     assert ask(45, 40, 50) == nothing, "cruise is off"
@@ -133,12 +150,12 @@ class TestSelfdrive(OpenpilotTestCase):
       assert all(ask(45, 40, 50, override)[0] == "Speed Limit 45" for _ in range(200))
 
     # a warning stays up, and the question is heard once there is room for it
-    ask(45, 40, 0)
+    ask(50, 40, 0)
     warning = commas_alert(EventName.steerSaturated, ET.WARNING, "Test")
     for _ in range(150):
-      assert ask(45, 40, 60, warning)[0] == warning.alert_text_1
-    after = [ask(45, 40, 60) for _ in range(400)]
-    first = next(i for i, a in enumerate(after) if a[0] == "Speed Limit 45")
+      assert ask(50, 40, 60, warning)[0] == warning.alert_text_1
+    after = [ask(50, 40, 60) for _ in range(400)]
+    first = next(i for i, a in enumerate(after) if a[0] == "Speed Limit 50")
     assert first > 50 and {a[2] for a in after[first:first + 90]} == {AudibleAlert.prompt}
 
     self.own.sm.recv_time['astralpilotCruise'] -= 5.0

@@ -94,11 +94,19 @@ struct AstralpilotCruise @0xbd443b539493bc68 {
   offset @5 :Int8;
   offsetIsPercent @6 :Bool;  # else mph
   atLimit @7 :Bool;  # the set speed is the limit with the offset
+  hint @8 :Hint;  # what the buttons can do now
+  carSetSpeed @9 :Float32;  # m/s, the car's own: setSpeed is never above it
 
   enum Mode {
     off @0;
     ask @1;
     automatic @2;
+  }
+
+  enum Hint {
+    none @0;
+    pressToGoFaster @1;  # the limit allows more than the car's own set speed
+    holdToGoFaster @2;  # a tap on RES was for the car's own set speed only, which counts for faster limits later
   }
 }
 

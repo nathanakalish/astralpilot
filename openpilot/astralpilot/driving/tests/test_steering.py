@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 from opendbc.car.subaru.values import SubaruSafetyFlags
-from openpilot.astralpilot.driving.selfdrive import Selfdrive
+from openpilot.astralpilot.driving.selfdrive import NOTHING, Selfdrive
 from openpilot.astralpilot.driving.steering import BLINKER_SPEED, BLINKER_SPEED_BACK, NO_ANSWER_T, PANDA_START_T, Steering
 from openpilot.astralpilot.driving.turn_limit import TurnLimit
 from openpilot.common.test import OpenpilotTestCase
@@ -22,7 +22,7 @@ class Drive:
   def __init__(self, setting=True, main=False, screen=False):
     self.steering = Steering(NS(safetyConfigs=[NS(safetyParam=SubaruSafetyFlags.STEERING_ALONE.value if setting else 0)]))
     self.own = Selfdrive.__new__(Selfdrive)  # without its sockets
-    self.own.steering, self.own.turn_limit, self.own.asked = self.steering, TurnLimit(), 0.0
+    self.own.steering, self.own.turn_limit, self.own.asked = self.steering, TurnLimit(), NOTHING
     self.with_screen, self.screen = screen, AlertManager()
     self.cruise, self.events = StateMachine(), Events()
     self.main, self.v, self.left, self.right, self.valid = main, 20.0, False, False, True

@@ -287,6 +287,8 @@ class TestScreens(OpenpilotTestCase):
     ui_state.CP = NS(carFingerprint=driving.FINGERPRINT, passive=False, pcmCruise=True)
     ui_state.has_longitudinal_control = True
     self.addCleanup(setattr, ui_state, "is_metric", False)
+    self.addCleanup(setattr, ui_state, "CP", None)
+    self.addCleanup(setattr, ui_state, "has_longitudinal_control", False)
 
     def shown() -> list[bool]:
       return [b.is_visible for b in (mode, offset, unit)]

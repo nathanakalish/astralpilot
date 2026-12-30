@@ -1,8 +1,8 @@
-"""What selfdrived does more for this car: the steering's own state (steering.py), the warnings about tight turns (turn_limit.py), and the question whether
-cruise may follow a new speed limit (limit_cruise.py)."""
+"""What selfdrived does more for this car: the steering's own state (steering.py), the warnings about tight turns (turn_limit.py), and what the buttons do for
+cruise at the speed limit (limit_cruise.py): the question whether it may follow a new one, and how to go faster."""
 import openpilot.cereal.messaging as messaging
 from openpilot.astralpilot.driving import is_ours
-from openpilot.astralpilot.driving.limit_cruise import QUESTION
+from openpilot.astralpilot.driving.limit_cruise import NO_HINT, PRESS, QUESTION
 from openpilot.astralpilot.driving.steering import Steering, commas_alert
 from openpilot.astralpilot.driving.turn_limit import TurnLimit, is_short_of_the_turn
 from openpilot.common.constants import CV
@@ -10,6 +10,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import ET, EVENT_NAME, Alert, AlertSize, AlertStatus, AudibleAlert, EventName, Priority, VisualAlert
 
 QUESTION_SOUND_T = 1.0  # s: its sound ends before, or that of the next question wouldn't be heard
+NOTHING = (0.0, NO_HINT)
 
 
 def turn_limit_notice() -> Alert:
@@ -21,9 +22,15 @@ def turn_limit_notice() -> Alert:
 
 def limit_question(cruise, sound: bool) -> Alert:
   """For one frame: it is given again as long as somebody is asked"""
-  now, then, limit = (round(v * CV.MS_TO_MPH) for v in (cruise.setSpeed, cruise.offered, cruise.speedLimit))
-  alert = Alert(f"Speed Limit {limit}" if limit else "New Speed Limit", f"Press {'RES +' if then > now else 'SET -'} for {then} mph", AlertStatus.normal,
-                AlertSize.mid, Priority.LOWEST, VisualAlert.none, AudibleAlert.prompt if sound else AudibleAlert.none, DT_CTRL)
+  now, then, limit, most = (round(v * CV.MS_TO_MPH) for v in (cruise.setSpeed, cruise.offered, cruise.speedLimit, cruise.carSetSpeed))
+  title = f"Speed Limit {limit}" if limit else "New Speed Limit"
+  if then:
+    text = f"Press {'RES +' if then > now else 'SET -'} for {then} mph"
+  elif cruise.hint.raw == PRESS:
+    text = "Press RES + to go faster"
+  else:  # the answer to a tap: how far it may go once the limit is higher
+    title, text, sound = f"Top Speed {most}", "Hold RES + to go faster now", False
+  alert = Alert(title, text, AlertStatus.normal, AlertSize.mid, Priority.LOWEST, VisualAlert.none, AudibleAlert.prompt if sound else AudibleAlert.none, DT_CTRL)
   alert.alert_type = QUESTION
   return alert
 
@@ -55,7 +62,8 @@ class Selfdrive(CommasSelfdrive):
   def __init__(self, CP):
     self.steering = Steering(CP)
     self.turn_limit = TurnLimit()
-    self.asked, self.asked_t = 0.0, 0.0  # the set speed somebody is asked about, and how long it was on the screen
+    self.asked, self.asked_t = NOTHING, 0.0  # the set speed somebody is asked about and the hint, and how long anything about this limit was on the screen
+    self.asked_limit = 0.0
     self.sm = messaging.SubMaster(['astralpilotPandaState', 'astralpilotCommand', 'astralpilotCruise'])
     self.pm = messaging.PubMaster(['astralpilotState'])
     self.lane_centering = False
@@ -75,7 +83,7 @@ class Selfdrive(CommasSelfdrive):
       names = {EVENT_NAME[e] for e in self.steering.not_ours(CS)}
       alerts = [a for a in alerts if a.event_type != ET.NO_ENTRY or a.alert_type.split('/')[0] not in names]
     alerts = alerts + self.steering.alerts + ([turn_limit_notice()] if self.turn_limit.notice else [])
-    if self.asked:
+    if self.asked != NOTHING:
       # any other alert goes first, but for those that neither show nor sound: they would only take it off the screen
       alerts = [a for a in alerts if a.alert_size != AlertSize.none or a.audible_alert != AudibleAlert.none or a.priority > Priority.LOWEST]
       if shown.alert_type == QUESTION:
@@ -101,9 +109,12 @@ class Selfdrive(CommasSelfdrive):
     tapped = self.sm.updated['astralpilotCommand'] and self.sm['astralpilotCommand'].toggleSteering
     panda_allows = self.sm.alive['astralpilotPandaState'] and self.sm['astralpilotPandaState'].steeringAloneAllowed
     self.steering.update(CS, events.names, enabled, active, state_machine, sm['modelV2'].meta.laneChangeState, tapped, panda_allows)
-    offered = self.sm['astralpilotCruise'].offered if enabled and self.sm.alive['astralpilotCruise'] else 0.0
-    if offered != self.asked:
-      self.asked, self.asked_t = offered, 0.0
+    cruise = self.sm['astralpilotCruise']
+    self.asked = (cruise.offered, cruise.hint.raw) if enabled and self.sm.alive['astralpilotCruise'] else NOTHING
+    if not enabled:
+      self.asked_limit = 0.0
+    elif cruise.speedLimit not in (0.0, self.asked_limit):  # one sound for each, also when an answer is followed by a hint
+      self.asked_limit, self.asked_t = cruise.speedLimit, 0.0
 
   def publish(self) -> None:
     if not self.ready:
