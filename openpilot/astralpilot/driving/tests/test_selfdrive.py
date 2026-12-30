@@ -4,6 +4,7 @@ from openpilot.astralpilot.driving.selfdrive import LESS_DISTANCE, MORE_DISTANCE
 from openpilot.astralpilot.driving.steering import commas_alert
 from openpilot.cereal import custom, log, messaging
 from opendbc.car.structs import car
+from opendbc.car.subaru.impreza_2020.carstate import DistanceButtons
 from opendbc.car.subaru.values import CAR, SubaruSafetyFlags
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
@@ -152,6 +153,8 @@ class TestSelfdrive(OpenpilotTestCase):
     aggressive, standard, relaxed = 0, 1, 2
     assert [press(p, MORE_DISTANCE) for p in (aggressive, standard, relaxed)] == [standard, relaxed, relaxed]
     assert [press(p, LESS_DISTANCE) for p in (aggressive, standard, relaxed)] == [aggressive, aggressive, standard]
+    assert press(aggressive, MORE_DISTANCE, MORE_DISTANCE) == relaxed and press(relaxed, LESS_DISTANCE, LESS_DISTANCE) == aggressive
+    assert (MORE_DISTANCE, LESS_DISTANCE) == (DistanceButtons.MORE, DistanceButtons.LESS), "as the car side sends them"
     assert press(standard) == standard and press(standard, MORE_DISTANCE, pressed=False) == standard and press(standard, 3) == standard
 
   def test_a_turn_too_tight(self):
