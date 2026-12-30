@@ -6,7 +6,6 @@ Astralpilot 0.1 (2026-12-26)
 * Gas and brakes, as alpha longitudinal: closer following at low speed, early and even braking, soft stops, and set speeds from 5 mph. Off until you switch it on, and the car's own emergency braking is off with it
 * Match the speedometer: the set speed goes by the car's own speedometer, and so does the speed on the screen. Off until you switch it on
 * Cruise at the speed limit: the set speed changes when the limit does, up to 15 mph or 15% above or below it. Ask first slows down by itself, and asks before it speeds up. Automatic does both by itself. Both ask before they slow down by 10 mph or more on a freeway. You answer with RES or SET on the steering wheel. The limits are from OpenStreetMap, which can be wrong, and it only works in mph. Off until you switch it on
-* The follow distance buttons on the steering wheel change the driving personality: less distance for aggressive, more for relaxed. The car only passes them on while its EyeSight is ready, which ends a while after Astralpilot takes over the gas and brakes
 * Steering without cruise: it stays on after you brake, and a tap on the wheel on the screen switches only the steering. Off until you switch it on
 * A name, a star and a version of its own
 * Pleiades, a theme for the comma four: a star cluster behind the home screen, and its color, between blue and purple, in place of green while driving

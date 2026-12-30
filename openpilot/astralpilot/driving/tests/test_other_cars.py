@@ -83,7 +83,6 @@ class TestOtherCars(OpenpilotTestCase):
     nothing.update_events(None, None, None)
     nothing.update(None, None, True, True, None, None)
     nothing.publish()
-    assert nothing.choose_personality(None, 1) == 1
     alerts: list = [object()]
     assert nothing.add_alerts(None, alerts, EmptyAlert) is alerts and vars(nothing) == {} and not nothing.steers_alone and not nothing.switched_on
 
@@ -128,7 +127,6 @@ class TestHooks(OpenpilotTestCase):
     for method, line in ((SelfdriveD.update_alerts, "if self.enabled or self.astralpilot.switched_on:"),
                          (SelfdriveD.update_events, "if not (self.enabled or self.astralpilot.steers_alone) and"),
                          (SelfdriveD.__init__, "self.astralpilot = selfdrive(self.CP)"), (SelfdriveD.update_events, "self.astralpilot.update_events(CS, "),
-                         (SelfdriveD.update_events, "personality = self.astralpilot.choose_personality(CS, self.personality)\n"),
                          (SelfdriveD.update_alerts, "self.astralpilot.add_alerts(CS, alerts, self.AM.current_alert)"),
                          (SelfdriveD.params_thread, "self.astralpilot.read_params("),
                          (SelfdriveD.step, "self.astralpilot.publish()\n    self.publish_selfdriveState(CS)"),

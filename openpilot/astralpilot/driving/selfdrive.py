@@ -1,20 +1,13 @@
-"""What selfdrived does more for this car: the steering's own state (steering.py), the warnings about tight turns (turn_limit.py), the question whether cruise
-may follow a new speed limit (limit_cruise.py), and the two follow distance buttons on the steering wheel."""
+"""What selfdrived does more for this car: the steering's own state (steering.py), the warnings about tight turns (turn_limit.py), and the question whether
+cruise may follow a new speed limit (limit_cruise.py)."""
 import openpilot.cereal.messaging as messaging
-from opendbc.car.structs import car
 from openpilot.astralpilot.driving import is_ours
 from openpilot.astralpilot.driving.limit_cruise import QUESTION
 from openpilot.astralpilot.driving.steering import Steering, commas_alert
 from openpilot.astralpilot.driving.turn_limit import TurnLimit, is_short_of_the_turn
-from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import ET, EVENT_NAME, Alert, AlertSize, AlertStatus, AudibleAlert, EventName, Priority, VisualAlert
-
-ButtonType = car.CarState.ButtonEvent.Type
-AGGRESSIVE, RELAXED = (log.LongitudinalPersonality.schema.enumerants[name] for name in ("aggressive", "relaxed"))
-# This car has a button for more distance and one for less. comma's single one goes round and round as it comes up, so these only go down (carstate.py)
-MORE_DISTANCE, LESS_DISTANCE = ButtonType.gapAdjustCruise, ButtonType.altButton2
 
 QUESTION_SOUND_T = 1.0  # s: its sound ends before, or that of the next question wouldn't be heard
 
@@ -44,9 +37,6 @@ class CommasSelfdrive:
   def add_alerts(self, CS, alerts: list[Alert], shown: Alert) -> list[Alert]:
     """alerts: comma's, of this frame. shown: the one on the screen until now"""
     return alerts
-
-  def choose_personality(self, CS, personality: int) -> int:
-    return personality
 
   def read_params(self, params) -> None:
     pass
@@ -92,13 +82,6 @@ class Selfdrive(CommasSelfdrive):
         self.asked_t += DT_CTRL
       alerts.append(limit_question(self.sm['astralpilotCruise'], self.asked_t <= QUESTION_SOUND_T))
     return alerts
-
-  def choose_personality(self, CS, personality: int) -> int:
-    """With the follow distance: from aggressive over standard to relaxed, and back"""
-    for b in CS.buttonEvents:
-      if b.pressed and b.type in (MORE_DISTANCE, LESS_DISTANCE):
-        personality = min(max(personality + (1 if b.type == MORE_DISTANCE else -1), AGGRESSIVE), RELAXED)
-    return personality
 
   def read_params(self, params) -> None:
     self.steering.blinker_pauses = bool(params.get("BlinkerPausesSteering", return_default=True))
