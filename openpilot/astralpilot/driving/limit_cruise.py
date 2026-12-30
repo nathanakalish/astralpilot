@@ -53,6 +53,7 @@ NOTICED_T = 0.5  # s on the screen. A press sooner than that isn't an answer
 ENGAGE_T = 0.5  # s: cruise comes on 0.06 s after the button
 TAKEN_T = 0.6  # s until the car's number is there after that
 LATE_T = 0.4  # s after SET has switched cruise on in which it may still be the old one
+GONE_T = 0.5  # s without a number with cruise off, and the car has forgotten it. Any shorter is a slip
 HELD_T = 3.0  # s the screen says how to get past the limit, after a tap that didn't
 
 QUESTION = "astralpilotLimitQuestion"  # selfdrive.py's alert, also for the two hints
@@ -111,6 +112,7 @@ class Offer:
   number: int  # mph
   way: int  # which button takes it
   before: float  # the limit it was on before
+  in_a_gap: bool = False  # as it was then
   more: bool = False  # not a question: the limit allows this much, the car's own number doesn't, and any press on RES brings it closer
 
 
@@ -130,15 +132,15 @@ class SetSpeed:
     self.rest_t = REST_T  # s since it came up
     self.gas_frames = GAS_FRAMES + 1
     self.cars = 0  # the car's own number, and the most there can be. 0: not known
+    self.gone_t = GONE_T  # s without one
     self.forget()
 
   def forget(self) -> None:
     self.number = 0  # 0: the car's own is the set speed
-    self.beyond = False  # the driver has taken it past the limit
+    self.past = 0.0  # mph, the limit the driver has meant to go past. 0: none
     self.held_t = 0.0  # s left to tell them how
     self.taking_t = 0.0  # s left in which it goes by the car's
-    self.taken_at = 0  # what it was as cruise came on
-    self.raised = False  # with RES since then
+    self.taken_at = 0  # what it must be then, before it shows
     self.late_t = 0.0  # s left in which that may still be the one from before SET
     self.by_map = False
     self.set_t, self.set_way = JUST_SET_T, 0  # s since the driver chose it, and whether by going up or down. 0: by SET, as it was
@@ -153,32 +155,36 @@ class SetSpeed:
     self.pressed_t += self.dt
     self.set_t += self.dt
     self.held_t -= self.dt
+    self.gone_t = 0.0 if cars else self.gone_t + self.dt
     self.rest_t = 0.0 if self.button else self.rest_t + self.dt
     self.gas_frames = 0 if gas else self.gas_frames + 1
     self.road = road
+    if self.past and ((road is not None and road.mph != self.past) or self.number <= self.choice.set_speed(self.past)):
+      self.past = 0.0  # another limit, or back under it
     self.choose(engaged)
-    if not available or (cars == 0 and not engaged):  # the car has forgotten its own
+    if not available or (self.gone_t >= GONE_T and not engaged):  # the car has forgotten its own
       self.forget()
       self.cars = 0
     self.cars = cars or self.cars  # it can be missing for a moment
 
     was_engaged, self.engaged = self.engaged, engaged
+    if was_engaged and not engaged:
+      self.drop_offer()
+      self.taking_t, self.counts = 0.0, False  # what is on the dash now is what RES comes back to
     for button, down in events:
       if down:
-        self.press(button, was_engaged)
+        self.press(button, was_engaged and engaged)
       elif button == self.button:
         self.release(v_mph)
     if self.button:
       self.hold()
     if engaged and not was_engaged:
       self.switched_on(v_mph)
-    elif was_engaged and not engaged:
-      self.drop_offer()
 
     if self.taking_t <= 0.0 and self.rest_t >= TAKEN_T and self.number > (most := self.at_most_the_cars()):
       self.number = most  # it didn't count a press that this did, or by another rule
-      if self.beyond and self.by_limit is not None and most <= self.by_limit:
-        self.beyond, self.held_t = False, HELD_T
+      if self.past and self.by_limit is not None and most <= self.by_limit:
+        self.past, self.held_t = 0.0, HELD_T
     if self.choice.mode == OFF and self.taking_t <= 0.0 and self.number == cars and self.rest_t >= TAKEN_T:
       self.forget()  # back to the car's
     if not engaged or (self.choice.mode == OFF and self.number == 0 and self.taking_t <= 0.0):
@@ -208,6 +214,11 @@ class SetSpeed:
     return self.choice.set_speed(self.road.mph) if self.road is not None and self.choice.mode != OFF else None
 
   @property
+  def beyond(self) -> bool:
+    """The driver has taken it past this limit, or in a gap past the last one, and it is there still"""
+    return self.past > 0.0
+
+  @property
   def hint(self) -> int:
     if not self.engaged or self.by_limit is None:
       return NO_HINT
@@ -234,7 +245,7 @@ class SetSpeed:
     if not self.number and self.choice.mode == OFF:
       return
     self.number, self.taking_t, self.by_map, self.offer = 0, TAKEN_T, False, None
-    self.beyond, self.raised, self.held_t = False, False, 0.0
+    self.past, self.held_t = 0.0, 0.0
     v = round(v_mph)
     self.taken_at = self.cars if seen == RES and self.cars else v if v >= LOWEST else FLOOR  # as low_set_speed.py does
     self.late_t = LATE_T if seen == SET else 0.0
@@ -244,10 +255,8 @@ class SetSpeed:
         self.limit = self.road.mph  # the driver has set this speed on this road
 
   def take(self, cars: int, v_mph: float) -> None:
-    """The car's number, with whatever the buttons do to it for now"""
-    self.number = min(cars, max(round(v_mph), FLOOR)) if self.late_t > 0.0 else cars
-    if self.raised and self.by_limit is not None and self.number > (most := max(self.by_limit, self.taken_at)):
-      self.number, self.held_t = most, HELD_T if not self.beyond else 0.0
+    """The car's number, until it shows what the press that switched cruise on has made of it"""
+    self.number = (min(cars, max(round(v_mph), FLOOR)) if self.late_t > 0.0 else cars) or self.taken_at or self.cars
     self.late_t -= self.dt
     if not self.button:
       self.taking_t -= self.dt
@@ -255,34 +264,34 @@ class SetSpeed:
   def drop_offer(self) -> None:
     """Not answered: it is asked again when it fits"""
     if self.offer is not None:
-      self.limit, self.offer = self.offer.before, None
+      self.limit, self.in_a_gap, self.offer = self.offer.before, self.offer.in_a_gap or self.in_a_gap, None
 
   def follow(self, road: Limit, calm: bool) -> None:
     """Another limit"""
     wanted, before = self.choice.set_speed(road.mph), self.limit
-    if self.set_t < JUST_SET_T:
-      way = self.set_way or (1 if road.mph > before else -1)  # SET fits both
-      if not before and self.set_way == 0:
-        wanted = self.number
-      elif (not before or way == (1 if road.mph > before else -1)) and (way < 0 or self.beyond or self.set_way == 0):
-        wanted = max(wanted, self.number) if way > 0 else min(wanted, self.number)
+    if self.set_t < JUST_SET_T and self.set_way <= 0:  # what they get by going faster only counts for the limit before
+      higher = road.mph > before
+      if self.set_way == 0:  # SET means this speed, on both sides of the sign
+        wanted = self.number if not before else max(wanted, self.number) if higher else min(wanted, self.number)
+      elif not before or not higher:
+        wanted = min(wanted, self.number)
 
     self.offer = None  # that was for the road before
     faster = wanted > self.number
     if faster and self.choice.mode == AUTOMATIC and not calm:
       return
-    self.limit, self.held_t, self.in_a_gap = road.mph, 0.0, False
-    self.beyond = self.beyond and wanted > self.choice.set_speed(road.mph)
+    gap, self.in_a_gap = self.in_a_gap, False
+    self.limit, self.held_t = road.mph, 0.0
     now = min(wanted, self.cars or wanted)
     if self.choice.mode == ASK and self.number < now < wanted and now < tapped(self.number, RES, 0.0, False):
       now = self.number  # not a question for 1 mph: a press as any other gives more
     if now != self.number:
       if self.choice.mode == ASK if faster else road.freeway and road.mph >= FAST_LIMIT and self.number - now >= BIG_DROP:
-        self.make_offer(Offer(now, RES if faster else SET, before))
+        self.make_offer(Offer(now, RES if faster else SET, before, gap))
         return
       self.number, self.by_map = now, True
     if self.number < wanted:
-      self.make_offer(Offer(wanted, RES, before, more=True))
+      self.make_offer(Offer(wanted, RES, before, gap, more=True))
 
   def make_offer(self, offer: Offer) -> None:
     self.offer, self.offer_t, self.shown_t = offer, 0.0, 0.0
@@ -292,10 +301,9 @@ class SetSpeed:
   def press(self, button: int, engaged: bool) -> None:
     self.button, self.held = button, 0
     self.pressed, self.pressed_t, self.rest_t = button, 0.0, 0.0
-    self.counts = engaged and self.number > 0 and self.taking_t <= 0.0
-    if engaged and self.taking_t > 0.0 and button == RES:
-      self.raised, self.set_way = True, RES
-      self.in_a_gap = self.in_a_gap or self.road is None
+    if engaged and self.taking_t > 0.0:  # another one so soon: from here on they are counted as always. The car's own number has no limit
+      self.number, self.taking_t = self.taken_at if self.late_t > 0.0 or not self.number else self.number, 0.0
+    self.counts = engaged and self.number > 0
     if self.counts and self.offer is not None and not (self.offer.more and button == RES):
       if not self.offer.more and self.shown_t < NOTICED_T:
         self.drop_offer()
@@ -303,17 +311,13 @@ class SetSpeed:
         self.change(self.offer.number)
         self.counts = False
         if button == RES and self.by_limit is not None and self.number < self.by_limit:
-          self.make_offer(Offer(self.by_limit, RES, self.offer.before, more=True))
+          self.make_offer(dataclasses.replace(self.offer, number=self.by_limit, more=True))
           return
       self.offer = None
 
   def hold(self) -> None:
-    if self.held >= HOLD_FRAMES and (self.held - HOLD_FRAMES) % HOLD_STEP_FRAMES == 0:
-      if self.counts:
-        self.change(self.number + self.button, beyond=True)
-      elif self.engaged and self.taking_t > 0.0 and self.button == RES and self.by_limit is not None:
-        self.taken_at = self.number + 1  # take() goes that far
-        self.beyond = self.taken_at > self.by_limit
+    if self.counts and self.held >= HOLD_FRAMES and (self.held - HOLD_FRAMES) % HOLD_STEP_FRAMES == 0:
+      self.change(self.number + self.button, beyond=True)
     self.held += 1
 
   def release(self, v_mph: float) -> None:
@@ -321,9 +325,9 @@ class SetSpeed:
       number, most = tapped(self.number, self.button, v_mph, self.gas_frames <= GAS_FRAMES), self.by_limit
       if self.button == RES and most is not None and number > most and not self.beyond:
         number = max(most, self.number)
-      if number != self.number:
+      if number != self.number or self.button == SET:
         self.change(number, beyond=self.button == SET)  # on the gas SET can take it up, too
-      elif self.button == RES:
+      else:
         self.held_t = HELD_T
     elif self.taking_t > 0.0:
       self.taking_t = TAKEN_T  # the car's number has to show this one, too
@@ -332,12 +336,14 @@ class SetSpeed:
   def change(self, number: int, beyond: bool = False) -> None:
     """beyond: if that is past the limit, it is meant"""
     number = min(max(number, LOWEST), HIGHEST)
-    if number < self.number and self.road is not None and self.road.mph != self.limit and self.choice.set_speed(self.road.mph) > number:
+    slower = number < self.number or self.button == SET
+    if slower and self.road is not None and self.road.mph != self.limit and self.choice.set_speed(self.road.mph) > number:
       self.limit = self.road.mph  # it only waited for a straight road, or for the buttons: this is a no to it
     self.set_way = self.button if number == self.number else 1 if number > self.number else -1
     self.set_t, self.by_map = 0.0, False
-    if (most := self.by_limit) is not None:
-      self.beyond = number > most and (self.beyond or (beyond and number > self.number))
+    if self.road is not None and (most := self.by_limit) is not None:
+      if beyond and number > max(most, self.number):
+        self.past = self.road.mph
     elif number > self.number and self.choice.mode != OFF:
       self.in_a_gap = True
     self.number = number

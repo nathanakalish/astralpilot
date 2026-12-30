@@ -28,7 +28,7 @@ class TheCars:
     if button and not was:
       self.t = 0.0
       self.counts = self.engaged
-    if button and not self.engaged and self.t > 0.05:
+    if button and not self.engaged and not self.counts and self.t > 0.05:
       self.engaged = True
       self.number = max(round(v), 20) if button == SET or not self.number else self.number
     step = round((self.t - 0.77) / 0.75, 2)
@@ -66,7 +66,7 @@ class Drive:
       self.cars.number, self.cars.engaged, self.cars.shown, shown = 0, False, [0] * 20, 0
     self.number = self.law.update(self.main, self.cars.engaged, shown, events, self.v, self.gas, self.calm, road,
                                   self.on_screen and self.law.offer is not None)
-    assert self.number <= shown or not self.cars.engaged, "the engine computer would switch cruise off"
+    assert self.number <= (shown or self.cars.number) or not self.cars.engaged, "the engine computer would switch cruise off"
     self.seen.append(self.number)
     return self.number
 
@@ -328,7 +328,8 @@ class TestSetSpeed(OpenpilotTestCase):
     assert d.beyond() == 36
     for _ in range(3):
       d.press(RES, wait=0.5)
-    assert d.number == 50 and d.drive_into(45.0) == 50, "no step back from what they have just asked for"
+    assert d.number == 50 and d.drive_into(45.0) == 45, "past a limit is past that one"
+    assert d.press(RES) == 45 and d.law.hint == HOLD
     assert d.drive_into(55.0) == 55 and d.press(RES) == 55, "and with the next one it stops at the limit again"
     d = Drive(offset=0)
     d.set()
@@ -689,6 +690,160 @@ class TestAtMostTheCars(OpenpilotTestCase):
         for _ in range(4):
           d.press(RES, seconds=0.1, wait=wait)
         assert d.run(2.0) == limit == max(d.seen), (v, wait, d.number)
+
+  def test_nothing_gets_at_what_is_left_in_the_car(self):
+    """SET, and a row of quick taps for later: 70 in the car, 40 on the dash. Whatever comes next, only the driver or a limit gets the car over 40"""
+    def quick(d: Drive) -> Drive:
+      d.press(SET, seconds=0.1, wait=0.3)
+      for _ in range(7):
+        d.press(RES, seconds=0.1, wait=0.3)
+      return d
+    for mode in (ASK, AUTOMATIC):
+      for lost_at in range(0, 330, 15):
+        d = Drive(mode)
+        step, count = d.step, [0]
+
+        def lose(button: int = 0, step=step, count=count, d=d, lost_at=lost_at) -> int:
+          count[0] += 1
+          if count[0] == 40 + lost_at:
+            d.limit = None
+          return step(button)
+        d.step = lose  # type: ignore[method-assign]
+        quick(d)
+        d.run(10.0)
+        assert d.drive_into(35.0, 10.0) == 40 and d.cars.number == 70, lost_at
+      for wait in (0.05, 0.2, 0.4, 0.55, 0.7):
+        for then in (None, 35.0, 55.0):
+          for off in (False, True):
+            d = quick(Drive(mode))
+            d.press(RES, seconds=0.1, wait=wait)
+            d.brake()
+            d.law.wanted = Choice(OFF) if off else d.law.wanted
+            assert d.drive_into(then, 20.0) == 40
+            n = len(d.seen)
+            d.press(RES)
+            assert max(d.seen[n:n + 90]) == 40, "RES comes back to what was on the dash"
+            assert d.run(5.0) == (60 if then == 55.0 and mode == AUTOMATIC and not off else 40)
+      d = quick(Drive(mode))
+      d.law.wanted = Choice(OFF)
+      assert d.run(10.0) == 40
+    d = quick(Drive())
+    assert [d.press(SET, seconds=0.1, wait=0.3) for _ in range(3)] == [35, 30, 25] and d.law.hint == NO_HINT, "slower at once"
+
+  def test_beyond_is_over_once_they_are_back(self):
+    for gap in (False, True):
+      d = Drive(offset=10, percent=True)
+      d.set()
+      while d.number < 41:
+        d.beyond()
+      if gap:
+        d.drive_into(None)
+      assert d.press(SET) == 40 and d.press(SET) == 35
+      if gap:
+        d.drive_into(35.0)
+      assert d.press(RES) == 39 and d.press(RES) == 39 and d.law.hint == HOLD
+
+  def test_what_was_meant_for_one_limit(self):
+    def past() -> Drive:
+      d = Drive()
+      d.set()
+      assert d.press(RES) == 40 and d.beyond() == 41 and d.press(RES) == 45
+      return d
+    # back under it while it isn't known
+    d = past()
+    d.drive_into(None)
+    assert [d.press(SET) for _ in range(3)] == [40, 35, 30] and [d.press(RES) for _ in range(4)] == [35, 40, 45, 50]
+    assert d.drive_into(35.0) == 40 == d.press(RES) and d.law.hint == HOLD
+    # another one while the setting is off
+    d = past()
+    d.law.wanted = Choice(OFF, 5)
+    d.run(1.0)
+    d.drive_into(25.0)
+    d.law.wanted = Choice(AUTOMATIC, 5)
+    assert d.run(2.0) == 45 == d.press(RES)
+    # another one between two presses
+    d = past()
+    d.limit = 25.0
+    assert max(d.press(RES, seconds=0.1, wait=0.8) for _ in range(6)) <= 55 and d.run(3.0) == 30
+    # a limit that came up while they held RES, and was gone past before anything was done about it
+    for gap in (0.0, 3.0):
+      d = Drive(offset=0, limit=None, v=70.0)
+      d.set(90)
+      d.limit = 65.0
+      d.run(0.7)
+      assert d.press(RES, seconds=1.7, wait=0.1) == 72 and d.law.road == Limit(65.0)
+      if gap:
+        d.drive_into(None, gap)
+      assert d.drive_into(25.0) == 25
+    # taps while none is known, after going past the last one
+    d = past()
+    d.drive_into(None)
+    assert [d.press(RES) for _ in range(3)] == [50, 55, 60] and d.drive_into(45.0) == 50
+    # back at it by a limit that was only dealt with after they had gone past it
+    d = Drive(offset=0, limit=None, v=60.0)
+    d.set()
+    d.limit = 60.0
+    d.run(1.0)
+    assert d.press(RES, seconds=1.0, wait=0.1) == 61 and d.run(3.0) == 60
+    d.drive_into(None)
+    assert d.press(RES) == 65 and d.drive_into(60.0) == 60 == d.press(RES)
+    # the same, with a question about a freeway in between that nobody has seen yet
+    d = Drive(offset=0, v=35.0)
+    d.press(SET)
+    d.drive_into(None)
+    for _ in range(8):
+      d.press(RES)
+    d.limit, d.freeway = 55.0, True
+    while not d.offered:
+      d.step()
+    assert d.number == 75 and d.press(SET, seconds=0.1, wait=0.1) == 70
+    assert d.drive_into(35.0) == 35
+    # SET at the lowest there is
+    d = Drive(offset=-10, limit=35.0, v=25.0)
+    d.press(SET)
+    assert d.drive_into(15.0) == 5
+    d.limit = 40.0
+    d.run(1.8, SET)
+    assert d.law.road == Limit(40.0) and d.run(20.0) == 5
+    # another one for a moment
+    d = past()
+    d.calm = False
+    assert d.drive_into(65.0, 2.0) == 45 and d.drive_into(35.0) == 45
+    assert d.press(RES) == 45 and d.law.hint == HOLD
+    # and a button that is down as cruise goes off
+    d = Drive()
+    d.set()
+    d.run(0.3, RES)
+    d.cars.engaged = False
+    assert d.run(10.0, RES) == 35 == d.run(1.0)
+
+  def test_the_cars_number_is_gone_for_a_moment(self):
+    for limit in (None, 25.0):
+      d = Drive(limit=65.0, v=75.0)
+      d.press(SET)
+      d.v = 25.0
+      assert d.drive_into(25.0) == 30 and d.cars.number == 75
+      d.drive_into(limit)
+      d.brake()
+      d.cars.shown = [75, *[0] * 10, *[75] * 9]
+      n = len(d.seen)
+      d.run(0.5)
+      d.press(RES)
+      assert set(d.seen[n:]) == {30}
+
+  def test_the_cars_number_is_missing_right_after_set(self):
+    d = Drive(offset=0, limit=10.0, v=33.0)
+    d.press(SET)
+    d.brake()
+    d.v = 0.0
+    d.run(0.15, SET)
+    d.cars.shown = [0] * 20
+    n = len(d.seen)
+    step = d.cars.step
+    for i in range(100):
+      d.cars.step = (lambda *a, **k: 0) if i < 40 else step  # type: ignore[method-assign]
+      d.step()
+    assert set(d.seen[n:]) == {20}, "what it must be, and not what it was before"
 
   def test_no_question_for_a_mile(self):
     d = Drive(ASK, v=31.0)
