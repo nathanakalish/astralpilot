@@ -8,6 +8,10 @@ BRAKE takes out by then. Closing in faster than that is braked off, which starts
 CATCH_UP. The lead's own braking is added, and looked ahead: LEAD_AHEAD_T, and up to HEDGE_T longer when the car is closing in already. A lead that brakes is
 still at it 3 s later in more than half of all cases, and guessing wrong costs a few meters of gap, not a hard stop.
 
+That is for coming up on a car. While going along with it (get_follow_law), small differences count as well. When they didn't, the car copied the lead's speed
+2.2 s late, and in traffic that swings between 35 and 50 mph the gap went from 0.8 to 1.7 s and back. Now it is 1.6 s late, and the gap
+swings two thirds of that.
+
 The law may ask for more braking than the MPC, up to MAX_BRAKE: it fills in the early part and leaves the hard end to the MPC. It may ask for less, or for
 more speed, only by BAND and only in steady following with the gap not short.
 """
@@ -23,6 +27,16 @@ K_SPEED = 0.35  # m/s^2 per m/s, for opening up and catching up
 OVER_BP = [0.0, 1.0, 3.0]
 OVER_V = [0.0, 0.35, 1.6]
 BRAKE = 1.3  # m/s^2, comfortable braking further out
+# Going along with a lead: about the gap to keep, about its speed, and it isn't braking hard. Without the margins further down. A higher FOLLOW_K_SPEED follows
+# closer yet, but uses the brakes more often: with 0.6 a tenth of a second sooner, and a fifth more of them
+FOLLOW_GAP_BP = [1.6, 2.1]  # the gap over the one to keep: all, none
+FOLLOW_CLOSING_BP = [2.0, 4.0]  # m/s, own speed over the lead's
+FOLLOW_LEAD_ACCEL_BP = [-1.2, -0.7]  # m/s^2, the lead's: none, all
+FOLLOW_LEAD_SPEED_BP = [5.0, 8.0]  # m/s: none, all
+FOLLOW_K_GAP = 0.25  # 1/s, as K_GAP
+FOLLOW_K_SPEED = 0.5  # m/s^2 per m/s
+FOLLOW_CATCH_UP = 2.0  # m/s
+FOLLOW_LEAD_SHARE = 0.4  # of the lead's acceleration
 CATCH_UP = 1.3  # m/s, how fast it makes up a long gap behind a steady lead where the MPC does not
 FREE_ACCEL = 2.0  # m/s^2, while closing in slower than allowed: the MPC's own pace
 FREE_BP = [0.5, 2.5]  # m/s slower: none, all of it
@@ -67,11 +81,11 @@ RELEASE_BRAKE = 0.7  # m/s^2
 RELEASE_SPEED_BP = [15.0, 20.0]  # m/s, own speed: no limit, all of it
 RELEASE_LEAD_BP = [-0.8, -0.4]  # m/s^2, the lead's acceleration: no limit, all of it
 RELEASE_CLOSING_BP = [3.0, 5.0]  # m/s, own speed over the lead's: all of the limit, none
-LEAD_RC = 0.6  # s, for the lead's speed, which jumps 0.2-0.5 m/s from frame to frame
-ACCEL_RC = 0.5  # s, for its acceleration
+LEAD_RC = 0.4  # s, for the lead's speed, which jumps 0.2-0.5 m/s from frame to frame
+ACCEL_RC = 0.4  # s, for its acceleration
 # s, for its distance, carried along by the speeds meanwhile. The camera's distance wanders by 2-9% against them over seconds, 2-3 m at 60 mph,
 # and holding the gap to that is hunting
-DIST_RC = 1.5
+DIST_RC = 1.0
 MAX_LEAD_STEP = 3.0  # m from the smoothed distance, or 15% of it: another car
 
 
@@ -84,8 +98,31 @@ def get_closing_speed(room, v_ego):
   return float(np.sqrt((k * room_linear)**2 + 2 * BRAKE * (room - room_linear)))
 
 
+def get_follow_share(d_rel, v_lead, a_lead, v_ego, target_gap):
+  """1 while the car goes along with the lead, 0 while it comes up on it."""
+  return float(np.interp(d_rel / max(target_gap, 1.0), FOLLOW_GAP_BP, [1.0, 0.0]) * np.interp(v_ego - v_lead, FOLLOW_CLOSING_BP, [1.0, 0.0]) *
+               np.interp(a_lead, FOLLOW_LEAD_ACCEL_BP, [0.0, 1.0]) * np.interp(v_lead, FOLLOW_LEAD_SPEED_BP, [0.0, 1.0]))
+
+
+def get_follow_law(d_rel, v_lead, a_lead, v_ego, target_gap):
+  """m/s^2 to go along with a lead."""
+  closing = float(np.clip(FOLLOW_K_GAP * (d_rel - target_gap), -OPEN_UP, FOLLOW_CATCH_UP))
+  return FOLLOW_K_SPEED * (closing - (v_ego - v_lead)) + FOLLOW_LEAD_SHARE * a_lead
+
+
 def get_law(d_rel, v_lead, a_lead, v_ego, target_gap):
   """m/s^2 the law asks for, -MAX_BRAKE at least."""
+  share = get_follow_share(d_rel, v_lead, a_lead, v_ego, target_gap)
+  accel = 0.0
+  if share < 1.0:
+    accel += (1.0 - share) * get_approach_law(d_rel, v_lead, a_lead, v_ego, target_gap)
+  if share > 0.0:
+    accel += share * get_follow_law(d_rel, v_lead, a_lead, v_ego, target_gap)
+  return max(accel, -MAX_BRAKE)
+
+
+def get_approach_law(d_rel, v_lead, a_lead, v_ego, target_gap):
+  """m/s^2 to come up on a lead, -MAX_BRAKE at least."""
   rest = float(np.interp(v_lead, REST_LEAD_BP, [1.0, 0.0]))
   room = d_rel - (target_gap + rest * (min(REST_GAP + REST_GAP_T * v_ego, target_gap) - target_gap))
   if a_lead < 0.0:

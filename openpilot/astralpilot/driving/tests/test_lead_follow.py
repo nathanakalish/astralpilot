@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from openpilot.astralpilot.driving.tests.near import approx
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
-from openpilot.astralpilot.driving.lead_follow import FADE_BP, MAX_GAP, lead_follow_allowance
+from openpilot.astralpilot.driving.lead_follow import FADE_BP, MAX_GAP, PULL_BP, lead_follow_allowance
 
 P = log.LongitudinalPersonality
 
@@ -14,8 +14,18 @@ def lead(d_rel=30.0, v_lead=20.0, prob=0.9, present=True, a_lead=0.0):
 
 class TestLeadFollow(OpenpilotTestCase):
   def test_full_allowance_while_following(self):
-    assert lead_follow_allowance(P.aggressive, lead(), 20.0, 0.0, False, 0.0, 0.0) == 0.4
-    assert lead_follow_allowance(P.standard, lead(), 20.0, 0.0, False, 0.0, 0.0) == 0.25
+    easing = PULL_BP[0]  # the model
+    assert lead_follow_allowance(P.aggressive, lead(), 20.0, easing, False, 0.0, 0.0) == 0.4
+    assert lead_follow_allowance(P.standard, lead(), 20.0, easing, False, 0.0, 0.0) == 0.25
+
+  def test_more_behind_one_that_speeds_up(self):
+    # recorded: from 35 to 46 mph in 7 s, the model asking for 0.3 to 0.4
+    assert lead_follow_allowance(P.aggressive, lead(v_lead=21.5), 20.0, 0.35, False, 0.0, 0.0) == approx(1.0)
+    assert lead_follow_allowance(P.standard, lead(v_lead=21.5), 20.0, 0.35, False, 0.0, 0.0) == approx(0.6)
+    assert lead_follow_allowance(P.relaxed, lead(v_lead=21.5), 20.0, 0.35, False, 0.0, 0.0) == 0.0
+    # a yellow light that the lead still makes, and closing in on it
+    assert lead_follow_allowance(P.aggressive, lead(v_lead=21.5), 20.0, -0.1, False, 0.0, 0.0) == 0.4
+    assert lead_follow_allowance(P.aggressive, lead(v_lead=18.0), 20.0, 0.35, False, 0.0, 0.0) == 0.0
 
   def test_relaxed_is_commas(self):
     assert lead_follow_allowance(P.relaxed, lead(), 20.0, 0.0, False, 0.0, 0.0) == 0.0
@@ -23,7 +33,7 @@ class TestLeadFollow(OpenpilotTestCase):
   def test_capnp_enum_personality(self):
     sd = log.SelfdriveState.new_message()
     sd.personality = P.aggressive
-    assert lead_follow_allowance(sd.personality, lead(), 20.0, 0.0, False, 0.0, 0.0) == 0.4
+    assert lead_follow_allowance(sd.personality, lead(), 20.0, -0.1, False, 0.0, 0.0) == 0.4
 
   def test_fades_as_the_model_brakes(self):
     lo, hi = FADE_BP

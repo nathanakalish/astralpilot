@@ -7,6 +7,9 @@ personality. The same min() holds the car back when a lead that slowed speeds up
 With a lead close ahead and the model only easing off, the model's request may be exceeded by up to an allowance, so the MPC, which follows the personality's
 gap, can close in and pull away with the lead. It fades out as the model brakes harder and is never applied when the model calls for a stop or while slowing for
 a curve. Stop-and-go has its own, get_crawl_allowance.
+
+Behind a lead that speeds up it is more (get_pull_allowance): the model goes with it 2 s late, and asks for half of what the lead does. Only while the model
+itself wants to go faster, and the car isn't closing in.
 """
 import numpy as np
 from openpilot.cereal import log
@@ -18,6 +21,7 @@ MIN_LEAD_SPEED = 3.0  # m/s
 MIN_LEAD_PROB = 0.5
 MAX_GAP = 3.5  # s, a lead further out than this is not being followed
 CLOSING_BP = [0.5, 1.5]  # m/s, own speed over the lead's: all, none. Closing in on the lead there is no gap to close
+PULL_BP = [-0.05, 0.1]  # m/s^2 the model asks: none, all of the pull allowance. Easing off for a light the lead still makes, it gets none
 # Stop-and-go. The model brakes to rest 5-7 m back while the MPC would go on, and at 2-4 mph it asks for about 0 while the lead pulls 12 m ahead. Below
 # MIN_SPEED its request may be exceeded while there is room to spare (gaps.get_crawl_share). The MPC and stop_guard.py bound it as before.
 CRAWL_GAP_BP = [9.0, 11.0]  # m to a lead at rest: all, none. There may be a crossing in between
@@ -39,6 +43,14 @@ def get_allowance(personality) -> float:
   elif personality == log.LongitudinalPersonality.standard:
     return 0.25
   return 0.0  # relaxed: the model's own following, as comma has it
+
+
+def get_pull_allowance(personality) -> float:
+  if personality == log.LongitudinalPersonality.aggressive:
+    return 0.6  # m/s^2
+  elif personality == log.LongitudinalPersonality.standard:
+    return 0.35
+  return 0.0
 
 
 def get_crawl_allowance(personality, lead, v_ego, a_model, steering_angle):
@@ -67,4 +79,5 @@ def lead_follow_allowance(personality, lead, v_ego: float, a_model: float, model
     return 0.0
   if lead.dRel > MAX_GAP * v_ego:
     return 0.0
-  return get_allowance(personality) * float(np.interp(a_model, FADE_BP, [0.0, 1.0]) * np.interp(v_ego - lead.vLead, CLOSING_BP, [1.0, 0.0]))
+  allowance = get_allowance(personality) * np.interp(a_model, FADE_BP, [0.0, 1.0]) + get_pull_allowance(personality) * np.interp(a_model, PULL_BP, [0.0, 1.0])
+  return float(allowance * np.interp(v_ego - lead.vLead, CLOSING_BP, [1.0, 0.0]))

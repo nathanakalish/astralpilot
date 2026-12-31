@@ -56,8 +56,27 @@ class TestGapHold(OpenpilotTestCase):
     for v in (10.0, 20.0, 28.0):
       gap = get_target_gap(AGGRESSIVE, v)
       assert abs(settle((lead(gap, v), NONE), v)) < 0.02
-      assert settle((lead(gap, v - 0.3, -0.1), NONE), v) > -0.1  # small differences are let be
+      assert -0.25 < settle((lead(gap, v - 0.3, -0.1), NONE), v) < -0.1  # small differences take a little less gas, and no brakes
       assert settle((lead(3.0 * gap, v - 3.0), NONE), v) >= 0.0  # far off: it waits there
+
+  def test_goes_along_with_the_lead(self):
+    """In traffic that swings by 11 mph every half a minute, as recorded, through the camera's and the car's delay"""
+    hold, v, a, x, asked = GapHold(DT), 19.0, 0.0, 0.0, [0.0] * 6
+    t = np.arange(0.0, 150.0, DT)
+    v_lead = 19.0 + 2.5 * np.sin(2 * np.pi * t / 28.0)
+    x_lead = get_target_gap(AGGRESSIVE, 19.0) + np.cumsum(v_lead) * DT
+    log_ = []
+    for i in range(len(t)):
+      j = max(i - 10, 1)
+      seen = lead(x_lead[i] - x, float(v_lead[j]), float(v_lead[j] - v_lead[j - 1]) / DT)
+      asked.append(hold.update(AGGRESSIVE, (seen, NONE), v, get_target_gap(AGGRESSIVE, v), 1.0))
+      a += (asked[-7] - a) * DT / 0.35
+      v += a * DT
+      x += v * DT
+      log_.append((v, x_lead[i] - x, get_target_gap(AGGRESSIVE, v)))
+    v, gap, target = np.array(log_)[len(t) // 2:].T
+    assert np.abs(gap - target).max() < 3.5, "m"
+    assert np.ptp(v) < 1.05 * np.ptp(v_lead), "it doesn't swing more than the lead"
 
   def test_free_to_catch_up(self):
     # 100 m behind a lead 4 mph slower or as fast: the MPC's own pace, not held to CATCH_UP
