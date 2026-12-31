@@ -26,6 +26,7 @@ from openpilot.selfdrive.selfdrived.state import SOFT_DISABLE_TIME, State
 ButtonType = car.CarState.ButtonEvent.Type
 EventName = log.OnroadEvent.EventName
 LaneChangeState = log.LaneChangeState
+LANE_CHANGING = (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
 Waiting = custom.AstralpilotState.Waiting
 
 BLINKER_SPEED = 25 * CV.MPH_TO_MS  # with one blinker on and slower than this the driver turns
@@ -140,7 +141,7 @@ class Steering:
     self.alerts = []
     self.switched_on = self.refused = False
     names = set(events)
-    lane_changing = lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
+    lane_changing = lane_change_state in LANE_CHANGING
     self.update_blinker(CS, lane_changing)
 
     self.alone = False

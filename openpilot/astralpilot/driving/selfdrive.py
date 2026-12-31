@@ -3,7 +3,7 @@ cruise at the speed limit (limit_cruise.py): the question whether it may follow 
 import openpilot.cereal.messaging as messaging
 from openpilot.astralpilot.driving import is_ours
 from openpilot.astralpilot.driving.limit_cruise import NO_HINT, PRESS, QUESTION
-from openpilot.astralpilot.driving.steering import Steering, commas_alert
+from openpilot.astralpilot.driving.steering import LANE_CHANGING, Steering, commas_alert
 from openpilot.astralpilot.driving.turn_limit import TurnLimit, is_short_of_the_turn
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
@@ -99,7 +99,7 @@ class Selfdrive(CommasSelfdrive):
     controls = sm['controlsState']
     lateral = getattr(controls.lateralControlState, controls.lateralControlState.which())
     self.turn_limit.update(CS, sm['carControl'].latActive, is_short_of_the_turn(sm['modelV2'].action.desiredCurvature, controls.curvature, CS.vEgo),
-                           lateral.active and lateral.saturated)
+                           lateral.active and lateral.saturated, sm['modelV2'].meta.laneChangeState in LANE_CHANGING)
     if self.turn_limit.warning and EventName.steerSaturated not in events.names:
       events.add(EventName.steerSaturated)
 

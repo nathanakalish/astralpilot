@@ -6,6 +6,9 @@ steeringPressed, which this car's torque sensor flickers over. So here a press h
 
   notice    openpilot has let go and the driver isn't steering: comma's text, no sound
   warning   nobody has had the wheel for HANDS_OFF_T with it let go, or the car is held short of the turn it wants: comma's alert, with its sound
+
+Changing lanes, a hand on the wheel moves the car off the line that openpilot wants, and its controller saturates against that. That is no tight turn, so then
+only the angle counts, until CHANGE_T after it.
 """
 from opendbc.car.subaru.impreza_2020.steer_guard import ANGLE_OFF, ANGLE_ON
 from openpilot.common.realtime import DT_CTRL
@@ -21,6 +24,7 @@ HANDS_OFF_T = 2.0  # s
 HANDS_OFF_MIN_SPEED = 1.0  # m/s
 SHORT_RATIO = 1.2  # as comma has it: the turn it wants over the one it makes
 SHORT_MIN_ACCEL = 1.0  # m/s^2
+CHANGE_T = 1.0  # s
 
 
 def is_short_of_the_turn(desired_curvature: float, curvature: float, v_ego: float) -> bool:
@@ -37,16 +41,19 @@ class TurnLimit:
     self.since_press = MUTE_T
     self.hands_off_t = 0.0
     self.short_t = 0.0
+    self.since_change = CHANGE_T
     self.notice = False
     self.warning = False
 
-  def update(self, CS, steering: bool, short: bool, saturated: bool) -> None:
+  def update(self, CS, steering: bool, short: bool, saturated: bool, changing_lanes: bool = False) -> None:
     """short: of the turn it wants. saturated: the controller says it can't do more."""
     angle = abs(CS.steeringAngleDeg)
     self.let_go = angle >= (ANGLE_ON if self.let_go else ANGLE_OFF)
     self.pressed_t = self.pressed_t + self.dt if CS.steeringPressed else 0.0
     self.since_press = 0.0 if self.pressed_t > PRESS_T else self.since_press + self.dt
     self.hands_off_t = 0.0 if CS.steeringPressed else self.hands_off_t + self.dt
+    self.since_change = 0.0 if changing_lanes else self.since_change + self.dt
+    saturated = saturated and self.since_change >= CHANGE_T
     self.short_t = self.short_t + self.dt if steering and short and (saturated or self.let_go or angle >= LIMITED_ANGLE) else 0.0
 
     muted = self.since_press < MUTE_T

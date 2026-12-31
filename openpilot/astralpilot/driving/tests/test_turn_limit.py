@@ -1,6 +1,6 @@
 from types import SimpleNamespace as NS
 
-from openpilot.astralpilot.driving.turn_limit import HANDS_OFF_T, MUTE_T, PRESS_T, SHORT_T, TurnLimit, is_short_of_the_turn
+from openpilot.astralpilot.driving.turn_limit import CHANGE_T, HANDS_OFF_T, MUTE_T, PRESS_T, SHORT_T, TurnLimit, is_short_of_the_turn
 from openpilot.common.test import OpenpilotTestCase
 
 
@@ -73,6 +73,18 @@ class TestTurnLimit(OpenpilotTestCase):
     warned(PRESS_T + 0.05, hands=True)
     after = warned(MUTE_T + 0.5)
     assert not any(after[:round(MUTE_T * 100) - 1]) and all(after[round(MUTE_T * 100) + 1:]), "a press does"
+
+  def test_a_lane_change_is_no_tight_turn(self):
+    """Recorded: 59 mph, in a bend, the wheel at 5 deg and a hand on it"""
+    def warned(seconds, angle, changing):
+      out = []
+      for _ in range(round(seconds * 100)):
+        self.t.update(car(angle, v=26.0, hands=False), True, True, True, changing)
+        out.append(self.t.warning)
+      return out
+    assert not any(warned(4.0, 5, True) + warned(CHANGE_T - 0.05, 5, False))
+    assert warned(0.5, 5, False)[-1], "but after it"
+    assert warned(0.5, 65, True)[-1], "nor does it hide a wheel that is turned far"
 
   def test_is_short(self):
     assert is_short_of_the_turn(0.010, 0.007, 15.0) and is_short_of_the_turn(-0.010, -0.007, 15.0)
