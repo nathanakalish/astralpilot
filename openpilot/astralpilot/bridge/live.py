@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from openpilot.astralpilot.bridge.client import Bridge
+from openpilot.astralpilot.bridge.remote_start import RemoteStart
 from openpilot.cereal import log, messaging
 from openpilot.common.constants import CV
 from openpilot.common.hardware.hw import Paths
@@ -57,12 +58,14 @@ def number(value: float, digits: int) -> float | None:
 
 
 class Live:
-  def __init__(self, clock: Callable[[], float] = time.monotonic):
-    self.clock = clock
+  def __init__(self, model: Callable[[], str] = lambda: "", clock: Callable[[], float] = time.monotonic):
+    """model: openpilot's name for the car"""
+    self.model, self.clock = model, clock
     self.sm = messaging.SubMaster(["deviceState", "peripheralState", "selfdriveState", "astralpilotState", "carState", *GPS])
     self.data = DataUse()
+    self.remote_start = RemoteStart(clock)
     self.next = 0.0
-    self.driving: bool | None = None  # as told
+    self.told: tuple[bool, bool | None] | None = None  # whether it is on, and from afar
 
   def fresh(self, service: str) -> bool:
     return self.sm.seen[service] and time.monotonic() - self.sm.recv_time[service] < FRESH
@@ -101,6 +104,7 @@ class Live:
     cruise = car.vCruiseCluster if car is not None and doing in ("all", "speed") else 0.0
     return {
       "driving": driving,
+      "remote_start": self.remote_start.now,
       "doing": doing,
       "speed": number(car.vEgo, 1) if car is not None else None,
       "set_speed": number(cruise * CV.KPH_TO_MS, 2) if 0 < cruise < 250 else None,
@@ -113,9 +117,12 @@ class Live:
     """Once a second"""
     self.sm.update(0)
     self.data.count()
-    driving = self.fresh("deviceState") and self.sm["deviceState"].started
-    if not self.fresh("deviceState") or (self.clock() < self.next and driving == self.driving):
+    if not self.fresh("deviceState"):
+      return
+    driving = self.sm["deviceState"].started
+    now = (driving, self.remote_start.update(driving, self.model))
+    if self.clock() < self.next and now == self.told:
       return
     again = bridge.live(self.describe())
-    self.driving = driving
+    self.told = now
     self.next = self.clock() + min(max(again if again is not None else FIRST, AGAIN[0]), AGAIN[1])

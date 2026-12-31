@@ -27,6 +27,7 @@ from openpilot.cereal import log, messaging
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.pandad import can_list_to_can_capnp
 from openpilot.system.manager.process_config import managed_processes
 
 ThermalStatus, NetworkType = log.DeviceState.ThermalStatus, log.DeviceState.NetworkType
@@ -136,7 +137,8 @@ class TestDataUse(OpenpilotTestCase):
 class TestLive(BridgeTest):
   def setup_method(self):
     self.prepare()
-    self.live = live.Live(lambda: self.now)
+    self.live = live.Live(lambda: self.model, lambda: self.now)
+    self.model = "HONDA_CIVIC"
     self.speaker = Bridge(Pairing([self.bridge.address], self.bridge.fingerprint, self.bridge.token), SOFTWARE)
 
   def hears(self, started: bool = True, hot=ThermalStatus.ok, network=NetworkType.cell4G, volts: float = 14.3, fix: bool = True, enabled: bool = True,
@@ -167,7 +169,7 @@ class TestLive(BridgeTest):
     told = self.bridge.live[-1]
     readings, data = told.pop("readings"), told.pop("data")
     assert told.pop("position") == {"lat": 32.715712, "lon": -117.161112, "bearing": 271.0}
-    assert told == {"driving": True, "doing": "all", "speed": 20.0, "set_speed": 27.78}
+    assert told == {"driving": True, "remote_start": None, "doing": "all", "speed": 20.0, "set_speed": 27.78}
     assert readings.pop("total") > readings.pop("free") > 0
     assert readings == {"temperature": 61.0, "heat": "ok", "battery": 14.3, "signal": "good"} and set(data) == {"run", "wifi", "cellular"}
 
@@ -178,6 +180,35 @@ class TestLive(BridgeTest):
     assert not told["driving"] and told["doing"] == "nothing"
     assert told["speed"] is None and told["set_speed"] is None and told["position"] is None, "where it stands is no news"
     assert told["readings"]["battery"] == 12.4 and told["readings"]["heat"] == "critical"
+
+  def test_a_remote_start(self):
+    """Until the driver takes over, with the brake and the start button"""
+    pub = messaging.pub_sock("can")
+
+    def second(*bits: bool, started: bool = True, bus: int = 0) -> bool | None:
+      for bit in bits:
+        others = [(0x330, bytes(8), 2), (0x240, b"\xff" * 8, 0), (0x330, b"\xff", 0)]
+        pub.send(can_list_to_can_capnp([*others, (0x330, bytes([0, 0, 0, 0x80 * bit, 0, 0, 0, 0]), bus)]))
+        for _ in range(11):
+          pub.send(can_list_to_can_capnp(others))
+      self.hears(started=started)
+      self.now += 1
+      self.live.step(self.speaker)
+      return self.live.describe()["remote_start"]
+    self.model = "SUBARU_IMPREZA_2020"
+    assert second(started=False) is None
+    assert second(True) is None, "it only begins to listen"
+    assert [second(True, True), second(), second(True, bus=1)] == [True] * 3
+    count = len(self.bridge.live)
+    assert second(True, False) is False and self.bridge.live[-1]["remote_start"] is False and len(self.bridge.live) == count + 1, "told at once"
+    assert second(True) is False, "it can't become one again"
+    assert second(started=False) is None and second() is None
+    assert second(False) is None, "too early to be sure"
+    self.now += 10
+    assert second() is None and second(False) is False
+    second(started=False)
+    self.model = "HONDA_CIVIC"
+    assert [second(True), second(True)] == [None, None], "nobody knows, with other cars"
 
   def test_who_drives(self):
     for enabled, steering, separate, doing in ((True, True, True, "all"), (True, False, True, "speed"), (True, False, False, "all"),

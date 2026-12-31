@@ -70,7 +70,7 @@ class Requests:
   def __init__(self, params: Params, pairing: Pairing, about: dict[str, str]):
     self.params, self.pairing = params, pairing
     self.waiter, self.teller, self.speaker = (Bridge(pairing, about) for _ in range(3))
-    self.live = Live()
+    self.live = Live(lambda: this_device(params).model)
     self.look = Look(params, lambda: Bridge(pairing, about))
     self.told: dict | None = None
     self.network = Network(params)
