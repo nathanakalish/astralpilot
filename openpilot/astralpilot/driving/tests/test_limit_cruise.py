@@ -1,3 +1,4 @@
+import itertools
 import random
 from types import SimpleNamespace as NS
 
@@ -8,6 +9,7 @@ from openpilot.astralpilot.driving.limit_cruise import (ASK, AUTOMATIC, FORGET_T
 from openpilot.astralpilot.driving.tests.near import approx
 from openpilot.cereal import messaging
 from opendbc.car.structs import car
+from opendbc.car.subaru.impreza_2020.cruise_taps import CruiseTaps
 from opendbc.car.subaru.impreza_2020.low_set_speed import LowSetSpeed
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
@@ -894,6 +896,236 @@ class TestAtMostTheCars(OpenpilotTestCase):
         assert limit is None or d.law.hint != PRESS or d.number < limit, "nothing to go faster for"
 
 
+class RaisedCar:
+  """The car as it is with openpilot in the camera's place: it gets the buttons from ES_Distance only, 20 times a second, and everybody hears of it late"""
+  def __init__(self, v=35.0, offset=5, mode=AUTOMATIC, limit: float | None = 35.0, answers=True):
+    self.engine, self.taps, self.law, self.road, self.low, self.camera = TheCars(), CruiseTaps(), SetSpeed(), RoadLimit(), LowSetSpeed(), TheCars()
+    self.law.wanted = Choice(mode, offset, False)
+    self.limit, self.v, self.answers = limit, v, answers
+    self.brake = self.cancel = self.gas = False
+    self.n = self.was = self.button = self.number = self.past_t = 0
+    self.bus = 0  # the button as the car has it
+    self.dash = 0
+    self.seen = [(False, 0)] * 6  # engaged and the number, 0.06 s until openpilot has them
+    self.made_up, self.numbers, self.driven_past = 0, [0], False
+    self.run(2.0)
+
+  def step(self, button: int = 0) -> None:
+    self.n += 1
+    engaged, engines = self.seen[0]
+    if self.n % 5 == 0:
+      out = {"Cruise_Set": int(button == SET), "Cruise_Resume": int(button == RES), "Cruise_Cancel": int(self.cancel)}
+      out |= self.taps.update(self.law.needs, engines, engaged, self.v > 0.5, button != 0, self.cancel or self.brake)
+      bus = SET if out["Cruise_Set"] else RES if out["Cruise_Resume"] else 0
+      self.made_up += bus != 0 and button == 0
+      self.bus = bus if self.answers or button else 0
+      if out["Cruise_Cancel"] or self.brake:
+        self.engine.engaged = False
+        self.bus = 0
+    shown = self.engine.step(self.bus, self.was, self.v, self.gas)
+    self.was = self.bus
+    self.seen = [*self.seen[1:], (self.engine.engaged, shown)]
+    # the camera counts the wheel's buttons by itself, so its number is another one. Only without the engine computer's it would be all there is
+    low = self.low.update(True, engaged, self.bus == SET, self.bus == RES, engines or self.camera.step(button, self.button, self.v, self.gas),
+                          self.v * CV.MPH_TO_MS, self.gas)
+    events = [] if button == self.button else [(self.button, False)] if not button else [(button, True)]
+    self.button = button
+    is_new = self.n % 40 == 0
+    road = self.road.update(None if self.limit is None else Limit(self.limit), is_new)
+    self.law.raises, self.law.engines = engines > 0 and not self.taps.failed, engines
+    self.number = self.law.update(True, engaged, low, events, self.v, self.gas, True, road, self.law.offer is not None)
+    self.past_t = self.past_t + 1 if engaged and self.engine.engaged and self.number > max(self.engine.number, 20) else 0
+    if self.past_t > 30:  # right after SET the number from before is still on its way
+      self.driven_past = True
+    self.numbers.append(self.number)
+    self.dash = self.law.shown(self.number)
+
+  def run(self, seconds: float, button: int = 0) -> int:
+    for _ in range(round(seconds * 100)):
+      self.step(button)
+    return self.number
+
+  def press(self, button: int, seconds: float = 0.15, wait: float = 1.5) -> int:
+    self.run(seconds, button)
+    return self.run(wait)
+
+
+class TestRaised(OpenpilotTestCase):
+  """With taps of openpilot's own on RES"""
+  def test_a_faster_road(self):
+    d = RaisedCar(v=35.0, limit=35.0)
+    assert d.press(SET) == 35 and d.engine.number == 35 and d.made_up == 0
+    d.limit = 50.0
+    assert d.run(4.0) == 55 and d.engine.number == 55, "35 to 50, and 5 over it"
+    changes = [b for a, b in itertools.pairwise(d.numbers) if b != a]
+    assert changes[-4:] == [40, 45, 50, 55], "as the car takes them"
+    made_up = d.made_up
+    d.limit = 35.0
+    assert d.run(4.0) == 40 and d.engine.number == 55, "down it can stay"
+    d.limit = 50.0
+    assert d.run(4.0) == 55 and d.made_up == made_up and not d.driven_past
+
+  def test_in_a_second(self):
+    d = RaisedCar(v=25.0, limit=25.0)
+    d.press(SET)
+    d.limit = 65.0
+    d.run(SETTLE_T + 0.5)
+    while d.number == 25:
+      d.step()
+    assert d.run(1.9) == 70, "nine taps"
+
+  def test_the_buttons_are_the_drivers(self):
+    d = RaisedCar(v=42.0, limit=45.0)
+    assert d.press(SET) == 42
+    assert [d.press(RES) for _ in range(4)] == [45, 50, 55, 60], "past the limit as well"
+    assert [d.press(SET) for _ in range(2)] == [55, 50] and d.engine.number == 60, "the car's own isn't lowered"
+    assert d.law.hint == NO_HINT
+    assert d.run(20.0) == 50, "until the limit changes"
+    assert d.press(RES, seconds=1.0) == 51 and d.press(RES, seconds=1.7) == 53, "held, by 1"
+    assert d.press(SET, seconds=1.0) == 52
+    d.limit = 35.0
+    assert d.run(4.0) == 40 and not d.driven_past
+
+  def test_braking_and_going_on(self):
+    d = RaisedCar(v=40.0, limit=45.0)
+    d.press(SET)
+    d.limit = 55.0
+    d.run(4.0)
+    d.brake = True
+    d.run(1.0)
+    d.brake = False
+    made_up = d.made_up
+    d.run(3.0)
+    assert not d.engine.engaged and d.made_up == made_up, "nobody switches it on again"
+    assert d.press(RES) == 60 and d.engine.engaged
+    d.cancel = True
+    d.run(0.2)
+    d.cancel = False
+    d.run(1.0)
+    assert not d.engine.engaged
+    d.v = 30.0
+    assert d.press(SET) == 30 and d.engine.number == 30
+
+  def test_slower_than_the_car_can(self):
+    d = RaisedCar(v=12.0, limit=25.0)
+    assert d.press(SET) == 12 and d.engine.number == 20
+    assert d.press(SET) == 10
+    d.limit = 35.0
+    assert d.run(4.0) == 40 and d.engine.number == 40
+
+  def test_a_car_that_does_not_answer(self):
+    """Then it is as without them"""
+    d = RaisedCar(v=35.0, limit=35.0, answers=False)
+    d.press(SET)
+    d.limit = 50.0
+    assert d.run(8.0) == 35 and d.taps.failed and not d.driven_past
+    made_up = d.made_up
+    d.run(10.0)
+    assert d.made_up == made_up
+    assert d.press(RES) == 40 and d.engine.number == 40, "the driver's own presses get through"
+
+  def test_it_stops_answering(self):
+    """The camera has the driver's taps, the engine computer doesn't"""
+    d = RaisedCar(v=35.0, limit=35.0)
+    d.press(SET)
+    d.run(JUST_SET_T)
+    d.answers = False
+    assert d.press(RES) == 35 and d.dash == 40, "it tries"
+    d.run(1.0)
+    assert d.taps.failed and d.number == d.dash == d.engine.number == 35 and d.law.hint == PRESS, "then it asks for the driver's, as without them"
+    assert d.press(RES) == 40 and d.engine.number == 40 and d.law.hint == NO_HINT
+    d.limit = 45.0
+    d.run(4.0)
+    assert d.number == 40 and d.law.hint == PRESS
+    assert [d.press(RES) for _ in range(2)] == [45, 50] and not d.driven_past
+
+  def test_it_never_answers(self):
+    """Right after SET, too, and only what it was going to needs a word"""
+    d = RaisedCar(v=35.0, limit=35.0, answers=False)
+    d.press(SET)
+    d.limit = 50.0
+    d.run(6.0)
+    assert d.taps.failed and d.number == 35 and d.law.hint == PRESS
+    d = RaisedCar(v=35.0, limit=50.0)
+    d.press(SET)
+    d.run(JUST_SET_T)
+    d.taps.failed = True
+    d.run(3.0)
+    assert d.number == 35 and d.law.hint == NO_HINT, "their own speed, which needed nothing"
+
+  def test_held_goes_up_while_it_is_held(self):
+    d = RaisedCar(v=45.0, limit=45.0)
+    d.press(SET)
+    d.run(2.9, RES)
+    assert d.number == 48 and d.engine.number == 50
+    assert d.run(1.0) == 48
+
+  def test_down_while_it_still_goes_up(self):
+    d = RaisedCar(v=25.0, limit=25.0)
+    d.press(SET)
+    d.run(JUST_SET_T)
+    d.limit = 65.0
+    while d.number < 40:
+      d.step()
+    assert d.press(SET) in (35, 40), "from what the car does, not from where it was going"
+    assert d.run(10.0) in (35, 40)
+
+  def test_the_dash_is_ahead(self):
+    """A tap shows at once, the planner gets it as the car's number arrives"""
+    d = RaisedCar(v=42.0, limit=45.0)
+    d.press(SET)
+    d.run(0.1, RES)
+    d.run(0.05)
+    assert d.dash == 45 and d.number == 42
+    assert d.run(1.0) == 45 == d.dash
+
+  def test_ask_first(self):
+    d = RaisedCar(v=35.0, limit=35.0, mode=ASK)
+    d.press(SET)
+    d.limit = 50.0
+    d.run(3.0)
+    assert d.law.offer is not None and (d.number, d.law.offer.number, d.engine.number) == (35, 55, 35)
+    assert d.press(RES, wait=2.5) == 55 and d.engine.number == 55
+
+  def test_switched_off_while_it_drives(self):
+    d = RaisedCar(v=35.0, limit=50.0)
+    d.press(SET)
+    d.run(JUST_SET_T)
+    d.limit = 60.0
+    assert d.run(4.0) == 65
+    d.limit = 40.0
+    assert d.run(4.0) == 45 and d.engine.number == 65
+    d.law.wanted = Choice()
+    assert d.run(4.0) == 45, "not the car's 65"
+    assert d.press(RES) == 50 and d.press(SET) == 45
+
+  def test_anything(self):
+    """Whatever happens: never past the car's number, and cruise never comes on by itself"""
+    for seed in range(40):
+      rng = random.Random(seed)
+      d = RaisedCar(v=rng.choice((8.0, 25.0, 45.0)), limit=45.0, mode=rng.choice((ASK, AUTOMATIC)), offset=rng.choice(OFFSETS))
+      on, asked = False, 0
+      for _ in range(60):
+        faster = rng.uniform(-0.04, 0.03)  # mph each 10 ms
+        what = rng.random()
+        if what < 0.35:
+          d.limit = rng.choice((None, 25.0, 35.0, 45.0, 55.0, 60.0, 70.0))
+        d.brake, d.cancel, d.gas = what > 0.93, 0.86 < what < 0.93, rng.random() < 0.15
+        button, down = rng.choice((SET, RES)) if 0.35 < what < 0.7 else 0, rng.choice((6, 15, 30, 120))
+        for i in range(down + rng.choice((25, 60, 300))):
+          d.v = min(max(d.v + faster, 0.0), 80.0)
+          d.answers = d.answers and not (seed % 4 == 0 and d.n > 9000)
+          d.step(button if i < down else 0)
+          asked = d.n if d.button else asked
+          if d.engine.engaged and not on and d.n - asked > 60:
+            # one of ours came as cruise went off: it goes off again at once
+            for _ in range(40):
+              d.step()
+            assert not d.engine.engaged, (seed, d.n)
+          on = d.engine.engaged
+        assert not d.driven_past, (seed, d.n)
+
+
 class TestInCard(OpenpilotTestCase):
   """With the real messages"""
   def setup_method(self):
@@ -902,7 +1134,7 @@ class TestInCard(OpenpilotTestCase):
     self.params.put("SpeedLimitOffset", 4, block=True)
     self.map = messaging.PubMaster(['astralpilotMap', 'selfdriveState'])
     self.out = messaging.SubMaster(['astralpilotCruise'])
-    self.car_state = NS(mph=True)
+    self.car_state = NS(mph=True, engine_set_speed=0, cruise_taps=CruiseTaps(), wanted_set_speed=0)
     self.own = LimitCruise(self.car_state)
     self.own.read_params(self.params)
     self.CS = NS(cruiseState=NS(available=True, enabled=False, speed=75 * CV.MPH_TO_MS), buttonEvents=[], vEgo=11.0, gasPressed=False, leftBlinker=False,
@@ -970,6 +1202,27 @@ class TestInCard(OpenpilotTestCase):
     assert self.run_for(3.0) == (52, 52)
     cruise = self.out['astralpilotCruise']
     assert cruise.hint == 'pressToGoFaster' and cruise.setSpeed == approx(52 * CV.MPH_TO_MS) and not cruise.offered and not cruise.atLimit
+
+  def test_the_car_is_told_what_it_needs(self):
+    self.CS.cruiseState.speed = 30 * CV.MPH_TO_MS
+    self.car_state.engine_set_speed = 30
+    self.say(25)
+    self.press(ButtonType.decelCruise)
+    assert self.run_for(3.0) == (30, 30) and self.car_state.wanted_set_speed == 30
+    self.say(45)
+    assert self.run_for(3.0) == (30, 50) and self.car_state.wanted_set_speed == 50, "not before the car has it"
+    for number in (35, 50, 55):
+      self.car_state.engine_set_speed = number
+      assert self.run_for(0.1) == (min(number, 50), 50)
+    assert self.out['astralpilotCruise'].carSetSpeed == approx(55 * CV.MPH_TO_MS) and self.out['astralpilotCruise'].hint == 'none'
+    self.CS.cruiseState.enabled = False
+    self.run_for(0.1)
+    assert self.car_state.wanted_set_speed == 0
+    self.CS.cruiseState.enabled = True
+    assert self.run_for(1.0) == (50, 50) and self.car_state.wanted_set_speed == 50
+    self.car_state.cruise_taps.failed = True
+    self.run_for(0.1)
+    assert self.car_state.wanted_set_speed == 0, "left to the driver"
 
   def test_off_leaves_the_message_as_it_is(self):
     self.params.put("SpeedLimitCruise", OFF, block=True)

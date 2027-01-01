@@ -115,9 +115,7 @@ GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     Setting("SpeedLimitCruise", "cruise at the speed limit",
             "Change the set speed when the speed limit changes, from OpenStreetMap. USA and Canada, in mph only.\n" +
             "Ask first slows down by itself, and asks before it speeds up.\nAutomatic does both by itself.\n" +
-            "It can't go above the car's own set speed. When the limit is higher, the screen tells you to press RES +.\n" +
-            "Taps on RES + stop at the speed limit, but extra ones count for later: it can then speed up that far by itself.\n" +
-            "Hold RES + to go faster than the limit.\n" +
+            "RES + and SET - work as usual: tap for 5 mph, hold for 1 mph at a time. Your speed stays until the limit changes.\n" +
             "Both ask before they slow down by 10 mph or more on a freeway.\n" +
             "Answer with RES + or SET - on the steering wheel, within 10 seconds.\n" +
             "The map can be wrong, so watch the signs.\n" +

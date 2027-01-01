@@ -8,9 +8,14 @@ The limit comes from the map (openpilot/astralpilot/maps), a second or two after
 - a freeway doesn't often lose 10 mph: there it asks before it slows down by that much
 - it speeds up by itself only on a straight road and without a turn signal
 
-The car has a set speed of its own, which goes by the buttons on the wheel, and THE CAR MUST NEVER BE DRIVEN PAST IT: the engine computer switches cruise off
-when the car accelerates beyond that number, and it stays off until the next ignition. So the car's number is the most this one can be. Where the
-limit allows more, the screen says to press RES, and each press gives some of it.
+The car has a set speed of its own, and THE CAR MUST NEVER BE DRIVEN PAST IT: the engine computer switches cruise off when the car accelerates beyond that
+number, and it stays off until the next ignition. So the car's number is the most this one can be at any moment. It is raised to wherever this one goes, with
+taps on RES that openpilot makes itself (opendbc/car/subaru/impreza_2020/cruise_taps.py), and the number here follows as they arrive, in a second at most.
+
+The buttons stay the driver's: a tap is 5 mph up or down, a hold goes by 1, past the limit as well, and what they set counts until the limit changes.
+
+WITHOUT THE TAPS (self.raises is False: the car hasn't answered them, or its number isn't known) the car's number only goes by the driver's own presses, and all
+of the following is about that. Where the limit allows more, the screen says to press RES, and each press gives some of it.
 
 It may also be far too high for the road by now. So once this has a number, the car's is only that upper end until SET switches cruise on or the main switch
 goes off, also after the setting was switched off: the taps are counted here, by the car's rules (opendbc/car/subaru/impreza_2020/low_set_speed.py), and the
@@ -26,6 +31,7 @@ import math
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import car
+from opendbc.car.subaru.impreza_2020.cruise_taps import HIGHEST as CARS_HIGHEST
 from opendbc.car.subaru.impreza_2020.low_set_speed import FLOOR, GAS_FRAMES, HOLD_FRAMES, HOLD_STEP_FRAMES, LOWEST, tapped
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
@@ -132,6 +138,9 @@ class SetSpeed:
     self.rest_t = REST_T  # s since it came up
     self.gas_frames = GAS_FRAMES + 1
     self.cars = 0  # the car's own number, and the most there can be. 0: not known
+    self.raises = False  # openpilot can raise it
+    self.raised = False  # it could, a moment ago
+    self.engines = 0  # then: the engine computer's, which under 20 mph is another one (low_set_speed.py)
     self.gone_t = GONE_T  # s without one
     self.forget()
 
@@ -162,6 +171,9 @@ class SetSpeed:
     if self.past and ((road is not None and road.mph != self.past) or self.number <= self.choice.set_speed(self.past)):
       self.past = 0.0  # another limit, or back under it
     self.choose(engaged)
+    if self.raised and not self.raises and self.number > (self.engines or cars):
+      self.limit, self.set_t = 0.0, JUST_SET_T  # this limit wants another look: what the car doesn't allow now takes a press on RES
+    self.raised = self.raises
     if not available or (self.gone_t >= GONE_T and not engaged):  # the car has forgotten its own
       self.forget()
       self.cars = 0
@@ -181,11 +193,11 @@ class SetSpeed:
     if engaged and not was_engaged:
       self.switched_on(v_mph)
 
-    if self.taking_t <= 0.0 and self.rest_t >= TAKEN_T and self.number > (most := self.at_most_the_cars()):
+    if not self.raises and self.taking_t <= 0.0 and self.rest_t >= TAKEN_T and self.number > (most := self.at_most_the_cars()):
       self.number = most  # it didn't count a press that this did, or by another rule
       if self.past and self.by_limit is not None and most <= self.by_limit:
         self.past, self.held_t = 0.0, HELD_T
-    if self.choice.mode == OFF and self.taking_t <= 0.0 and self.number == cars and self.rest_t >= TAKEN_T:
+    if self.choice.mode == OFF and self.taking_t <= 0.0 and self.number == cars and self.rest_t >= TAKEN_T and (not self.raises or self.engines == cars):
       self.forget()  # back to the car's
     if not engaged or (self.choice.mode == OFF and self.number == 0 and self.taking_t <= 0.0):
       return self.at_most_the_cars() if self.number else cars
@@ -206,7 +218,17 @@ class SetSpeed:
     return self.at_most_the_cars()
 
   def at_most_the_cars(self) -> int:
-    return min(self.number, self.cars) if self.cars else self.number
+    most = self.engines if self.raises else self.cars
+    return min(self.number, most) if most else self.number
+
+  def shown(self, number: int) -> int:
+    """What stands on the dash: where it is going, also in the moment until the car's number is there. number: what update() gave"""
+    return self.needs or number
+
+  @property
+  def needs(self) -> int:
+    """What the car's own number must be at least, 0 while it is the set speed itself. The driver's presses don't reach the car then"""
+    return self.number if self.raises and self.engaged and self.taking_t <= 0.0 else 0
 
   @property
   def by_limit(self) -> int | None:
@@ -220,7 +242,7 @@ class SetSpeed:
 
   @property
   def hint(self) -> int:
-    if not self.engaged or self.by_limit is None:
+    if not self.engaged or self.by_limit is None or self.raises:
       return NO_HINT
     if self.offer is not None:
       return PRESS if self.offer.more and self.number < self.by_limit else NO_HINT
@@ -282,7 +304,7 @@ class SetSpeed:
       return
     gap, self.in_a_gap = self.in_a_gap, False
     self.limit, self.held_t = road.mph, 0.0
-    now = min(wanted, self.cars or wanted)
+    now = wanted if self.raises else min(wanted, self.cars or wanted)
     if self.choice.mode == ASK and self.number < now < wanted and now < tapped(self.number, RES, 0.0, False):
       now = self.number  # not a question for 1 mph: a press as any other gives more
     if now != self.number:
@@ -304,6 +326,8 @@ class SetSpeed:
     if engaged and self.taking_t > 0.0:  # another one so soon: from here on they are counted as always. The car's own number has no limit
       self.number, self.taking_t = self.taken_at if self.late_t > 0.0 or not self.number else self.number, 0.0
     self.counts = engaged and self.number > 0
+    if self.counts and button == SET and self.raises:
+      self.number = self.at_most_the_cars()  # down from what is on the dash, if it was still going up
     if self.counts and self.offer is not None and not (self.offer.more and button == RES):
       if not self.offer.more and self.shown_t < NOTICED_T:
         self.drop_offer()
@@ -323,10 +347,10 @@ class SetSpeed:
   def release(self, v_mph: float) -> None:
     if self.counts and self.held <= HOLD_FRAMES:
       number, most = tapped(self.number, self.button, v_mph, self.gas_frames <= GAS_FRAMES), self.by_limit
-      if self.button == RES and most is not None and number > most and not self.beyond:
+      if self.button == RES and most is not None and number > most and not self.beyond and not self.raises:
         number = max(most, self.number)
       if number != self.number or self.button == SET:
-        self.change(number, beyond=self.button == SET)  # on the gas SET can take it up, too
+        self.change(number, beyond=self.button == SET or self.raises)  # on the gas SET can take it up, too
       else:
         self.held_t = HELD_T
     elif self.taking_t > 0.0:
@@ -382,11 +406,17 @@ class LimitCruise:
 
     cars = max(round(CS.cruiseState.speed * CV.MS_TO_MPH), 0)
     events = [(BUTTONS[b.type.raw], b.pressed) for b in CS.buttonEvents if b.type.raw in BUTTONS]
+    engines = self.car_state.engine_set_speed
+    self.set_speed.raises, self.set_speed.engines = self.car_state.mph and 0 < engines <= CARS_HIGHEST and not self.car_state.cruise_taps.failed, engines
     number = self.set_speed.update(CS.cruiseState.available, CS.cruiseState.enabled, cars, events, CS.vEgo * CV.MS_TO_MPH, CS.gasPressed,
                                    self.calm_t >= CALM_T, road, self.sm['selfdriveState'].alertType == QUESTION)
+    self.car_state.wanted_set_speed = self.set_speed.needs
+    shown = self.set_speed.shown(number)
     if number != cars:
-      CS.vCruise = CS.vCruiseCluster = float(number * CV.MPH_TO_KPH)
-    self.publish(number, road)
+      CS.vCruise = float(number * CV.MPH_TO_KPH)
+    if shown != cars:
+      CS.vCruiseCluster = float(shown * CV.MPH_TO_KPH)
+    self.publish(shown, road)
 
   def publish(self, number: int, road: Limit | None) -> None:
     """Before carState: whoever sees the new set speed there has to know whose it is"""
@@ -402,7 +432,7 @@ class LimitCruise:
       out.hint = hint
       out.byMap = by_map
       out.atLimit = road is not None and choice.mode != OFF and number == choice.set_speed(road.mph)
-      out.carSetSpeed = float(self.set_speed.cars * CV.MPH_TO_MS)
+      out.carSetSpeed = float((self.set_speed.engines if self.set_speed.raises else self.set_speed.cars) * CV.MPH_TO_MS)
       self.pm.send('astralpilotCruise', msg)
       self.told = now
     self.frame += 1
