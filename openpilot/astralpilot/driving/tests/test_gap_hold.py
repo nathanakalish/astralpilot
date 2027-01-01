@@ -4,8 +4,9 @@ import numpy as np
 from openpilot.astralpilot.driving.tests.near import approx
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
+from opendbc.car.subaru.impreza_2020.tuning import GasBrake
 from openpilot.astralpilot.driving.gap_hold import BAND, BRAKE, MAX_BRAKE, RELEASE_BRAKE, RELEASE_T, GapHold, SmoothLead, \
-                                                        get_closing_speed, get_law, get_release_limit
+                                                        get_closing_speed, get_follow_law, get_law, get_release_limit
 from openpilot.astralpilot.driving.gaps import get_target_gap
 
 AGGRESSIVE = log.LongitudinalPersonality.aggressive
@@ -77,6 +78,16 @@ class TestGapHold(OpenpilotTestCase):
     v, gap, target = np.array(log_)[len(t) // 2:].T
     assert np.abs(gap - target).max() < 3.5, "m"
     assert np.ptp(v) < 1.05 * np.ptp(v_lead), "it doesn't swing more than the lead"
+
+  def test_off_the_gas_first(self):
+    for v in (15.0, 20.0, 30.0):
+      gap, coast = get_target_gap(AGGRESSIVE, v), float(np.interp(v, GasBrake.COAST_BP, GasBrake.COAST_V))
+      wanted = get_follow_law(0.9 * gap, v - 1.4, -0.3, v, gap)
+      assert wanted < coast - 0.1, "it would be the brakes"
+      assert coast < get_law(0.9 * gap, v - 1.4, -0.3, v, gap) < coast + 0.1
+      assert get_law(0.75 * gap, v - 1.4, -0.3, v, gap) == max(get_follow_law(0.75 * gap, v - 1.4, -0.3, v, gap), -MAX_BRAKE), "close"
+      assert get_law(0.9 * gap, v - 2.5, -0.3, v, gap) < coast - 0.2, "coming up on it"
+      assert get_law(0.9 * gap, v - 1.4, -0.7, v, gap) < coast - 0.2, "it brakes"
 
   def test_free_to_catch_up(self):
     # 100 m behind a lead 4 mph slower or as fast: the MPC's own pace, not held to CATCH_UP

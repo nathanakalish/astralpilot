@@ -16,6 +16,7 @@ The law may ask for more braking than the MPC, up to MAX_BRAKE: it fills in the 
 more speed, only by BAND and only in steady following with the gap not short.
 """
 import numpy as np
+from opendbc.car.subaru.impreza_2020.tuning import GasBrake
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 
@@ -37,6 +38,13 @@ FOLLOW_K_GAP = 0.25  # 1/s, as K_GAP
 FOLLOW_K_SPEED = 0.5  # m/s^2 per m/s
 FOLLOW_CATCH_UP = 2.0  # m/s
 FOLLOW_LEAD_SHARE = 0.4  # of the lead's acceleration
+# Then off the gas first. In dense traffic the car went onto its brakes two to three times a minute for what rolling takes care of as well: with this it is half
+# of that, and the gap swings 5% more. Not when it is short, when the car closes in faster, or behind a lead that brakes
+COAST_GAP_BP = [0.75, 0.9]  # the gap over the one to keep: none, all
+COAST_CLOSING_BP = [1.5, 2.5]  # m/s, own speed over the lead's: all, none
+COAST_LEAD_ACCEL_BP = [-0.6, -0.3]  # m/s^2, the lead's: none, all
+COAST_SPEED_BP = [7.0, 10.0]  # m/s: none, all
+COAST_MARGIN = 0.06  # m/s^2 over what the car slows by itself, where the brakes come on
 CATCH_UP = 1.3  # m/s, how fast it makes up a long gap behind a steady lead where the MPC does not
 FREE_ACCEL = 2.0  # m/s^2, while closing in slower than allowed: the MPC's own pace
 FREE_BP = [0.5, 2.5]  # m/s slower: none, all of it
@@ -110,6 +118,12 @@ def get_follow_law(d_rel, v_lead, a_lead, v_ego, target_gap):
   return FOLLOW_K_SPEED * (closing - (v_ego - v_lead)) + FOLLOW_LEAD_SHARE * a_lead
 
 
+def get_coast_share(d_rel, v_lead, a_lead, v_ego, target_gap):
+  """1 where letting go of the gas is enough for now."""
+  return float(np.interp(d_rel / max(target_gap, 1.0), COAST_GAP_BP, [0.0, 1.0]) * np.interp(v_ego - v_lead, COAST_CLOSING_BP, [1.0, 0.0]) *
+               np.interp(a_lead, COAST_LEAD_ACCEL_BP, [0.0, 1.0]) * np.interp(v_ego, COAST_SPEED_BP, [0.0, 1.0]))
+
+
 def get_law(d_rel, v_lead, a_lead, v_ego, target_gap):
   """m/s^2 the law asks for, -MAX_BRAKE at least."""
   share = get_follow_share(d_rel, v_lead, a_lead, v_ego, target_gap)
@@ -118,6 +132,9 @@ def get_law(d_rel, v_lead, a_lead, v_ego, target_gap):
     accel += (1.0 - share) * get_approach_law(d_rel, v_lead, a_lead, v_ego, target_gap)
   if share > 0.0:
     accel += share * get_follow_law(d_rel, v_lead, a_lead, v_ego, target_gap)
+  coast = float(np.interp(v_ego, GasBrake.COAST_BP, GasBrake.COAST_V)) + COAST_MARGIN
+  if accel < coast:
+    accel += get_coast_share(d_rel, v_lead, a_lead, v_ego, target_gap) * (coast - accel)
   return max(accel, -MAX_BRAKE)
 
 
