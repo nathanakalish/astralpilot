@@ -28,6 +28,8 @@ LET_GO = 2.0
 STOPPING_RATE = 1.0  # m/s^3, comma's
 STOPPING_RATE_ROLLING = 0.4  # m/s^3
 STOPPING_ROLLING_FRAMES = round(0.4 / DT_CTRL)  # still rolling after this, it needs the brakes
+STOPPING_SLOWING_BP = [-0.35, -0.15]  # m/s^2, the car's own: slowing that much it needs no more of them, and gets none. All of the rate
+STOPPING_SLOWING_FRAMES = round(1.5 / DT_CTRL)  # but not for longer than this
 
 
 class LongControl(commas.LongControl):
@@ -76,8 +78,11 @@ class LongControl(commas.LongControl):
     elif self.long_control_state == LongCtrlState.stopping:
       output_accel = self.last_output_accel
       if output_accel > self.CP.stopAccel:
-        gentle = not CS.standstill and self.stopping_frames < STOPPING_ROLLING_FRAMES
-        output_accel = min(output_accel, 0.0) - (STOPPING_RATE_ROLLING if gentle else STOPPING_RATE) * DT_CTRL
+        rate = STOPPING_RATE
+        if not CS.standstill and self.stopping_frames < STOPPING_SLOWING_FRAMES and np.isfinite(CS.aEgo):
+          rate = STOPPING_RATE_ROLLING if self.stopping_frames < STOPPING_ROLLING_FRAMES else STOPPING_RATE
+          rate *= float(np.interp(CS.aEgo, STOPPING_SLOWING_BP, [0.0, 1.0]))
+        output_accel = min(output_accel, 0.0) - rate * DT_CTRL
       self.reset()
     else:
       self.pid.f, self.pid.i = a_target, self.update_integral(a_target, CS)  # controlsState logs these

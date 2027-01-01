@@ -15,7 +15,7 @@ from openpilot.common.realtime import DT_MDL
 
 MAX_SPEED = 2.2  # m/s
 LAG = 0.45  # s from a request to the car's answer
-END_BRAKE = 0.3  # m/s^2 as the wheels stop
+END_BRAKE = 0.2  # m/s^2 as the wheels stop
 BRAKE_PER_SPEED = 0.9  # m/s^2 per m/s
 MIN_GAP_BP = [3.2, 3.7]  # m left to the lead at rest: no easing, all of it
 # m left to a stop planned at a line with no lead (plan_brake.py): no easing, all of it. The soft end alone adds a foot or two at a red light
@@ -34,6 +34,8 @@ STILL_GAP = 4.5  # m
 NEAR_FINISH_SPEED = 0.8
 FINISH_REQUEST = [-0.1, 0.2]  # m/s^2 asked for with no lead that near: to begin, to go on
 FINISH_RATE = 0.3  # m/s^3
+# m/s^2, the car's own: still slowing that much it gets there by itself. Braking harder all the same was the grab at the end of most stops
+FINISH_SLOWING_BP = [-0.35, -0.15]  # none of FINISH_RATE, all of it
 FINISH_MAX = 0.8  # m/s^2
 
 
@@ -82,7 +84,8 @@ class SoftStop:
   def update(self, leads, v_ego, a_ego, standstill, a_request, room=None):
     self.still = min(self.still + self.dt, STILL_T) if leads[0].present and leads[0].vLead < FINISH_LEAD_SPEED[0] else 0.0
     if not standstill and self.should_finish(leads[0], v_ego, a_ego, a_request):
-      self.finish = min(self.finish + FINISH_RATE * self.dt, FINISH_MAX) if self.finish > 0.0 else END_BRAKE
+      rate = FINISH_RATE * float(np.interp(a_ego, FINISH_SLOWING_BP, [0.0, 1.0]))
+      self.finish = min(self.finish + rate * self.dt, FINISH_MAX) if self.finish > 0.0 else END_BRAKE
     else:
       self.finish = 0.0
     a_request = ease(leads, v_ego, a_ego, a_request, room)

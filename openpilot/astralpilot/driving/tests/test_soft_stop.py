@@ -40,7 +40,7 @@ class TestSoftStop(OpenpilotTestCase):
       for a_ego in (-2.0, -0.5, 0.3):
         for a in np.linspace(-3.5, 2.0, 23):
           out = ease(NONE, v, a_ego, a)
-          assert out >= a and (out == a or out <= -END_BRAKE)
+          assert out >= a and (out == a or out <= -END_BRAKE + 1e-6)
 
   def test_finishes_the_stop(self):
     # rolling at 1 mph 4.5 m behind a stopped car, asking for less than the converter's creep
@@ -76,6 +76,14 @@ class TestSoftStop(OpenpilotTestCase):
     step(4.5, 0.45, -0.14)
     s.reset()
     assert step(4.5, 0.45, 0.3) == 0.3
+
+  def test_no_more_brakes_while_it_slows(self):
+    """Most stops ended with a grab: more brakes in the last half second, for a car that was slowing as it should"""
+    def asks(a_ego):
+      s = SoftStop(DT)
+      return [s.update((lead(4.2), NONE[0]), 0.45, a_ego, False, -0.15) for _ in range(20)]
+    assert asks(-0.4) == [-END_BRAKE] * 20
+    assert asks(-0.05)[-1] < -0.4, "one that rolls on gets them"
 
   def test_a_creeping_lead_is_not_at_rest(self):
     # recorded: one at 0.5 mph reads 0.1 m/s for a frame
@@ -123,5 +131,5 @@ class TestSoftStop(OpenpilotTestCase):
     v, x = 1.5, 0.0
     while v > 0.0:
       x += v * 0.001
-      v -= (0.3 + 0.9 * v) * 0.001
+      v -= (END_BRAKE + 0.9 * v) * 0.001
     assert abs(get_travel(1.5) - x) < 0.01
